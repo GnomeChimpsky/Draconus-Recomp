@@ -212,9 +212,10 @@ matches — same renders, same controller traffic, byte-identical screenshots. S
 `docs/12-HANDOVER.md` for the remaining work.
 
 Controls: arrows = d-pad, `Z` `X` `A` `S` = A, B, X, Y, Enter = Start, `Q`/`W` = triggers,
-`F1` rebinds, `F10` frame counter, `F12` screenshot, Escape quits. `-ModernControls` (or the
-launcher's **Controls > Modern**) gives the pad a twin-stick layout: left stick strafes and still
-moves forward/back, right stick turns, the left trigger blocks and the right trigger attacks.
+`F1` rebinds, `F9` half-size HUD, `F10` frame counter, `F12` screenshot, Escape quits.
+`-ModernControls` (or the launcher's **Controls > Modern**) gives the pad a twin-stick layout: left
+stick strafes and still moves forward/back, right stick turns, the left trigger blocks and the right
+trigger attacks.
 
 **Saves.** A windowed run always has a virtual VMU: the per-user card for this title,
 `%APPDATA%\dream-recomp\saves\draconus\vmu_a1.bin`, created blank and formatted on the first run.
@@ -245,7 +246,12 @@ changing the HUD, and composes with widescreen because the aspect and the FOV ar
 projection inputs. The item wheel's model is scaled back about the wheel so the item stays inside
 its ring at any FOV. `-Gamma 1.25` sets the finished picture's display gamma (1.0 is the title's own;
 above 1.0 lifts the dark and mid tones, below 1.0 deepens them); it is applied at presentation, so
-F11 and F12 keep the guest's unmodified framebuffer. `-Scale 2` draws at twice the guest's resolution and
+F11 and F12 keep the guest's unmodified framebuffer. `-SmallHud` draws every in-game HUD element at
+half size, and the launcher's **Smaller HUD (50%)** checkbox sets the same thing; `F9` toggles it in
+the game. Nothing moves to a new place: each element shrinks about its own screen edge or centre, so
+the compass stays in its corner, the health bar stays on the centre line, and the item wheel's
+rotating model shrinks with its ring instead of drifting out of it. Menus, the title and an F11
+capture keep the title's own size. `-Scale 2` draws at twice the guest's resolution and
 opens the window at that size (4x at 16:9 is 2560x1440, shrunk to fit a smaller screen; 6x is
 3840x2160, 4K, so it needs a 4K display to show its extra pixels), and
 `-DisplayMode` chooses **windowed**, **borderless** (desktop fullscreen at the display's own size,

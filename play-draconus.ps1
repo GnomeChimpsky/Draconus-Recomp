@@ -72,6 +72,11 @@ param(
     # lifts dark and mid tones, below it deepens them. It is presentation only: F11/F12 keep the
     # guest's own framebuffer.
     [ValidateRange(0.5, 2.0)][double]$Gamma = 1.0,
+    # -SmallHud: draw the in-game HUD at half size. Each element shrinks about its own screen edge
+    # or centre line -- the compass stays in its corner, the health bar on the centre line, and the
+    # item wheel's model stays in its ring. Menus, the title and the guest's own framebuffer are
+    # untouched. F9 toggles it in game.
+    [switch]$SmallHud,
     # -Vmu FILE: attach this 128 KB card image. Without it the default per-user card is used
     # (%APPDATA%\dream-recomp\saves\draconus\vmu_a1.bin), created on the first run.
     [string]$Vmu = "",
@@ -139,6 +144,7 @@ if ($Gamma -ne 1.0) {
     $gammaText = $Gamma.ToString([Globalization.CultureInfo]::InvariantCulture)
     $arguments += @("--gamma", $gammaText)
 }
+if ($SmallHud) { $arguments += @("--hud-scale", "0.5") }
 if ($Vmu) { $arguments += @("--vmu", $Vmu) }
 if ($Interpret -and -not $Translated) { $arguments += "--interpret" }
 if ($Extra) { $arguments += $Extra }

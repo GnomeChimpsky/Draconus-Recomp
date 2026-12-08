@@ -1,0 +1,850 @@
+diff --git a/render/include/dream/render/display_list.h b/render/include/dream/render/display_list.h
+index 932d3dc..40e2789 100644
+--- a/render/include/dream/render/display_list.h
++++ b/render/include/dream/render/display_list.h
+@@ -133,11 +133,23 @@ bool frame_uses_depth(const Frame& frame);
+ // so a FOV change resizes it inside a panel that stays in screen space; the panel pass undoes that
+ // scale about the panel's centre before the widescreen shift. 1 leaves the contents alone.
+ //
+-// `width` is the guest's screen width (640), which is the coordinate space the overlays are drawn
+-// in. Returns how many polygons were adjusted; a pure 2D frame, an aspect of 4:3 and a default FOV
++// `hud_scale` is a display preference rather than a correction: 1 draws the HUD as the title
++// authored it, and 0.5 draws every screen-space overlay at half size. Each element keeps its place
++// because it is scaled about its own anchor -- the screen edge it sits against, or the centre line
++// when it straddles the middle of the screen -- and a panel's contents are scaled about the panel's
++// centre, so the item wheel's rotating model stays in the middle of its ring. A screen that spans
++// the picture, an element that spans the full height, and 3D effects drawn as triangles are left
++// alone; the latter are world effects, not HUD.
++//
++// `width` and `height` are the guest's screen size (640 x 480), which is the coordinate space the
++// overlays are drawn in; `height` is only used to anchor a HUD scale vertically. An element that
++// runs off the screen (the item wheel's own panel reaches y 561 on a 480-line screen) is anchored
++// at its own centre on that axis instead of at an edge that is not on the picture. Returns how many
++// polygons were adjusted; a pure 2D frame, an aspect of 4:3, a default FOV and a HUD scale of 1
+ // leave the frame untouched.
+ std::size_t compress_screen_overlays(Frame& frame, float factor, float width,
+-                                     float fov_scale = 1.0f);
++                                     float fov_scale = 1.0f, float hud_scale = 1.0f,
++                                     float height = 480.0f);
+ 
+ // Feed it the same 32-byte chunks the Tile Accelerator FIFO receives.
+ class DisplayList {
+diff --git a/render/include/dream/render/vk/window.h b/render/include/dream/render/vk/window.h
+index 11b6c74..183739f 100644
+--- a/render/include/dream/render/vk/window.h
++++ b/render/include/dream/render/vk/window.h
+@@ -31,6 +31,7 @@ enum class DisplayMode { Windowed, Borderless, Exclusive };
+ //   arrow keys   d-pad          Z X A S   the A, B, X and Y buttons
+ //   return       start          Q W       the left and right analogue triggers
+ //   F12          screenshot     F11       capture everything about this frame
++//   F9           a half-size HUD, to see what it covers
+ //   F1           the binding screen
+ //   escape       quit, or back while the binding screen is up
+ //
+@@ -51,6 +52,7 @@ enum class Control : unsigned {
+     Screenshot,
+     Capture,
+     ToggleFps,
++    ToggleHud,
+     Menu,
+     Back,
+     Count
+diff --git a/render/src/display_list.cpp b/render/src/display_list.cpp
+index ec66697..e6d179e 100644
+--- a/render/src/display_list.cpp
++++ b/render/src/display_list.cpp
+@@ -520,12 +520,15 @@ bool frame_uses_depth(const Frame& frame) {
+     return false;
+ }
+ 
+-std::size_t compress_screen_overlays(Frame& frame, float factor, float width,
+-                                     float fov_scale) {
++std::size_t compress_screen_overlays(Frame& frame, float factor, float width, float fov_scale,
++                                     float hud_scale, float height) {
+     constexpr float kRelative = 1e-5f;
+     const bool wide_aspect = factor > 0.0f && std::fabs(factor - 1.0f) >= 1e-6f;
+     const bool fov_zoom = fov_scale > 0.0f && std::fabs(fov_scale - 1.0f) >= 1e-6f;
+-    if ((!wide_aspect && !fov_zoom) || !(width > 0.0f))
++    // A HUD scale is a display preference, not a correction: every screen-space overlay is drawn
++    // `hud_scale` times its authored size, each about its own anchor.
++    const bool hud_shrink = hud_scale > 0.0f && std::fabs(hud_scale - 1.0f) >= 1e-6f;
++    if ((!wide_aspect && !fov_zoom && !hud_shrink) || !(width > 0.0f) || !(height > 0.0f))
+         return 0;
+ 
+     // The depth of the nearest piece of world geometry. The overlays are drawn beyond it: the
+@@ -568,69 +571,86 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width,
+     // is 1.36 of the near depth, while an overlay depth is 2000 times it.
+     const float panel_max_z = world_z * 4.0f;
+ 
+-    std::size_t adjusted = 0;
+-    // Scale one polygon about `anchor`.
+-    auto scale_polygon = [&](Polygon* polygon, float anchor) {
++    // How many distinct polygons the pass touched. A panel's model can be scaled and moved by two
++    // separate operations, and the trace should still report it once.
++    std::vector<const Polygon*> touched;
++    auto note = [&](const Polygon* polygon) {
++        if (std::find(touched.begin(), touched.end(), polygon) == touched.end())
++            touched.push_back(polygon);
++    };
++    // Where an element is anchored on one axis: the screen edge it sits against, or the centre line
++    // when it straddles the middle third. An element that runs off the screen -- the item wheel's
++    // 256x256 panel reaches y 561 on a 480-line screen -- is anchored at its own centre instead,
++    // because anchoring it to an edge that is not on the picture would drag the visible part out
++    // of the frame.
++    auto anchor_on = [](float lo, float hi, float extent) {
++        if (lo < 0.0f || hi > extent)
++            return 0.5f * (lo + hi);
++        const float mid = 0.5f * (lo + hi);
++        if (mid < extent / 3.0f)
++            return lo;
++        if (mid > extent * (2.0f / 3.0f))
++            return hi;
++        return extent * 0.5f;
++    };
++    auto anchor_x = [&](float lo, float hi) { return anchor_on(lo, hi, width); };
++    auto anchor_y = [&](float lo, float hi) { return anchor_on(lo, hi, height); };
++    // Scale one polygon about a point in the guest's screen space, per axis. The clip rectangle is
++    // in screen pixels too, so it has to move with the quad when a fill is clipped to its current
++    // value. A scale of one on an axis leaves that axis untouched.
++    auto scale_polygon = [&](Polygon* polygon, float ax, float ay, float sx, float sy) {
++        if (sx == 1.0f && sy == 1.0f)
++            return;
+         const std::size_t first = polygon->first;
+         const std::size_t last = std::min(frame.vertices.size(), first + polygon->count);
+-        for (std::size_t i = first; i < last; ++i)
+-            frame.vertices[i].x = anchor + (frame.vertices[i].x - anchor) * factor;
+-        // The hardware clip rectangle is in screen pixels too, so it has to move with the quad
+-        // when a fill is clipped to its current value.
++        for (std::size_t i = first; i < last; ++i) {
++            frame.vertices[i].x = ax + (frame.vertices[i].x - ax) * sx;
++            frame.vertices[i].y = ay + (frame.vertices[i].y - ay) * sy;
++        }
+         if (polygon->tile_clip == 2 || polygon->tile_clip == 3) {
+-            auto clip = [&](std::uint16_t v) {
+-                const float scaled = anchor + (static_cast<float>(v) - anchor) * factor;
++            auto clip = [](std::uint16_t v, float anchor, float scale) {
++                const float scaled = anchor + (static_cast<float>(v) - anchor) * scale;
+                 return static_cast<std::uint16_t>(std::clamp(std::lround(scaled), 0l, 65535l));
+             };
+-            polygon->clip_x0 = clip(polygon->clip_x0);
+-            polygon->clip_x1 = clip(polygon->clip_x1);
++            polygon->clip_x0 = clip(polygon->clip_x0, ax, sx);
++            polygon->clip_x1 = clip(polygon->clip_x1, ax, sx);
++            polygon->clip_y0 = clip(polygon->clip_y0, ay, sy);
++            polygon->clip_y1 = clip(polygon->clip_y1, ay, sy);
+         }
+-        ++adjusted;
++        note(polygon);
+     };
+     // Scale one polygon about a point in both axes. This is the FOV correction: the item model's
+     // projection grew in x and y together, and its pin is the panel's centre, so undoing it is a
+     // uniform scale about that centre rather than the x-only compression widescreen needs.
+     auto scale_polygon_both = [&](Polygon* polygon, float ax, float ay, float scale) {
+-        const std::size_t first = polygon->first;
+-        const std::size_t last = std::min(frame.vertices.size(), first + polygon->count);
+-        for (std::size_t i = first; i < last; ++i) {
+-            frame.vertices[i].x = ax + (frame.vertices[i].x - ax) * scale;
+-            frame.vertices[i].y = ay + (frame.vertices[i].y - ay) * scale;
+-        }
+-        if (polygon->tile_clip == 2 || polygon->tile_clip == 3) {
+-            auto clip = [&](std::uint16_t v, float anchor) {
+-                const float scaled = anchor + (static_cast<float>(v) - anchor) * scale;
+-                return static_cast<std::uint16_t>(std::clamp(std::lround(scaled), 0l, 65535l));
+-            };
+-            polygon->clip_x0 = clip(polygon->clip_x0, ax);
+-            polygon->clip_x1 = clip(polygon->clip_x1, ax);
+-            polygon->clip_y0 = clip(polygon->clip_y0, ay);
+-            polygon->clip_y1 = clip(polygon->clip_y1, ay);
+-        }
+-        ++adjusted;
++        scale_polygon(polygon, ax, ay, scale, scale);
+     };
+     std::vector<const Polygon*> handled;
+     auto is_handled = [&](const Polygon* polygon) {
+         return std::find(handled.begin(), handled.end(), polygon) != handled.end();
+     };
+-    // Move one polygon sideways in the guest's screen space. The hardware clip rectangle is in
+-    // screen pixels too, so a fill clipped to its current value moves with it.
+-    auto shift_polygon = [&](Polygon* polygon, float delta) {
+-        if (delta == 0.0f)
++    // Move one polygon in the guest's screen space. The hardware clip rectangle is in screen
++    // pixels too, so a fill clipped to its current value moves with it.
++    auto shift_polygon = [&](Polygon* polygon, float dx, float dy) {
++        if (dx == 0.0f && dy == 0.0f)
+             return;
+         const std::size_t first = polygon->first;
+         const std::size_t last = std::min(frame.vertices.size(), first + polygon->count);
+-        for (std::size_t i = first; i < last; ++i)
+-            frame.vertices[i].x += delta;
++        for (std::size_t i = first; i < last; ++i) {
++            frame.vertices[i].x += dx;
++            frame.vertices[i].y += dy;
++        }
+         if (polygon->tile_clip == 2 || polygon->tile_clip == 3) {
+-            auto clip = [&](std::uint16_t v) {
++            auto clip = [](std::uint16_t v, float delta) {
+                 const float shifted = static_cast<float>(v) + delta;
+                 return static_cast<std::uint16_t>(std::clamp(std::lround(shifted), 0l, 65535l));
+             };
+-            polygon->clip_x0 = clip(polygon->clip_x0);
+-            polygon->clip_x1 = clip(polygon->clip_x1);
++            polygon->clip_x0 = clip(polygon->clip_x0, dx);
++            polygon->clip_x1 = clip(polygon->clip_x1, dx);
++            polygon->clip_y0 = clip(polygon->clip_y0, dy);
++            polygon->clip_y1 = clip(polygon->clip_y1, dy);
+         }
+-        ++adjusted;
++        note(polygon);
+     };
+     auto bounds = [&](const Polygon& polygon, float& lo, float& hi, float& min_x, float& max_x,
+                       float& min_y, float& max_y) {
+@@ -686,17 +706,35 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width,
+             panels.push_back(Panel{lo, min_x, max_x, min_y, max_y, &polygon, li, pi});
+         }
+     }
++    // The title lays its near HUD out on a ladder one unit of 1/w apart, starting at the wheel
++    // panel: the health bar's frame, its fill and its digits are at panel_z + 1, +2 and +3 in
++    // every scene measured (two levels, guest frames 6903 and 15004). The overlay test below is
++    // "in front of the world", which fails when the scene's nearest geometry is nearer than the
++    // HUD: in the second capture the frame sat at 8.07 while the world reached 8.89, so the frame
++    // kept its authored size while its own fill shrank. A panel is the HUD's signature, so its
++    // ladder is the second way to recognise an element. A still panel is always drawn in gameplay,
++    // even with the wheel closed, which is what makes this reliable.
++    float hud_base_z = std::numeric_limits<float>::infinity();
++    for (const Panel& panel : panels)
++        hud_base_z = std::min(hud_base_z, panel.z);
++    auto on_hud_ladder = [&](float z) {
++        if (!std::isfinite(hud_base_z))
++            return false;
++        for (float step = 1.0f; step <= 3.0f; step += 1.0f)
++            if (std::fabs(z - (hud_base_z + step)) <= 0.25f)
++                return true;
++        return false;
++    };
+     for (const Panel& panel : panels) {
+         if (is_handled(panel.quad))
+             continue;
+-        const float mid = 0.5f * (panel.min_x + panel.max_x);
+-        float anchor = width * 0.5f;
+-        if (mid < width / 3.0f)
+-            anchor = panel.min_x;
+-        else if (mid > width * (2.0f / 3.0f))
+-            anchor = panel.max_x;
+         const float panel_mid_x = 0.5f * (panel.min_x + panel.max_x);
+         const float panel_mid_y = 0.5f * (panel.min_y + panel.max_y);
++        // The panel's anchor, clamped to the picture. A panel may overshoot an edge: the item
++        // wheel's 256x256 panel runs to y 561 on a 480-line screen, and anchoring a HUD scale to
++        // that off-screen bottom would drag the visible wheel out of the picture.
++        const float ax = anchor_x(panel.min_x, panel.max_x);
++        const float ay = anchor_y(panel.min_y, panel.max_y);
+         // Collect the panel's contents first: a FOV change can put the whole model behind the
+         // panel's own 1/w, and all of it then has to move forward by the same amount so the
+         // panel is drawn over it. Moving each polygon to a fixed depth would flatten the model.
+@@ -724,19 +762,21 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width,
+                 // Only the panel's own nearby contents move with it: the item model sits just
+                 // beside the wheel. A pause-menu overlay or a world effect that happens to
+                 // overlap the panel's rectangle is far in front of it and stays where it is.
++                //
++                // The model is not flat: it rotates, so its own triangles run a little either
++                // side of the panel's 1/w. The item preview in the Asengath level reaches 6.92
++                // (0.15 behind the wheel's 7.07) and 8.90 (1.83 in front), and a tighter window
++                // left the parts outside it unscaled, which tore the item into two pieces. The
++                // window is therefore -0.5..+2.5: it holds a rotating model and still leaves the
++                // pause menu's splash (3.8 in front) and the world behind the wheel (6 units
++                // behind) alone.
+                 if (!is_panel) {
+                     if (fov_zoom) {
+                         if (lo < panel.z - 1.5f || hi > panel.z + 1.5f)
+                             continue;
+-                    } else if (lo <= panel.z + 0.05f || hi > panel.z + 1.5f) {
++                    } else if (lo <= panel.z - 0.5f || hi > panel.z + 2.5f) {
+                         continue;
+                     }
+-                }
+-                if (is_panel) {
+-                    if (wide_aspect)
+-                        scale_polygon(&polygon, anchor);
+-                    handled.push_back(&polygon);
+-                } else {
+                     contents.push_back(&polygon);
+                     content_min_z = std::min(content_min_z, lo);
+                 }
+@@ -750,6 +790,17 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width,
+                                content_min_z < panel.z + 0.05f)
+                                   ? (panel.z + 0.1f) - content_min_z
+                                   : 0.0f;
++        // The panel and its contents ride together. The contents are scaled about the panel's
++        // centre -- the FOV correction and a HUD scale both act there -- and then moved by as much
++        // as that centre moved under the panel's own scale, so the item stays in the middle of its
++        // wheel and no child drifts inside its parent. The contents' x is not compressed again by
++        // `factor`: at 16:9 the widened projection has already squeezed it, so only the panel's
++        // *place* moves them. Scaling it again made the item model a quarter too thin, and moving
++        // it by the projection's centre put it against the screen edge.
++        const float content_scale =
++            (fov_zoom ? 1.0f / fov_scale : 1.0f) * (hud_shrink ? hud_scale : 1.0f);
++        const float panel_sx = (wide_aspect ? factor : 1.0f) * (hud_shrink ? hud_scale : 1.0f);
++        const float panel_sy = hud_shrink ? hud_scale : 1.0f;
+         for (Polygon* polygon : contents) {
+             if (z_shift != 0.0f) {
+                 const std::size_t first = polygon->first;
+@@ -758,26 +809,19 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width,
+                 for (std::size_t i = first; i < last; ++i)
+                     frame.vertices[i].z += z_shift;
+             }
+-            if (fov_zoom)
+-                scale_polygon_both(polygon, panel_mid_x, panel_mid_y, 1.0f / fov_scale);
+-            // The contents of a panel ride the title's projection: at 16:9 the widened
+-            // projection has already squeezed their x by `factor` about the screen centre, so
+-            // their width is the compressed width already. Scaling them again made the rotating
+-            // item model a quarter too thin, which is what a HUD item looked like in play. Only
+-            // their place is wrong: the model is pinned to the wheel's own centre (its transform
+-            // translates to a screen point and takes only its *scale* from the projection), so it
+-            // moves by as much as the panel's centre does -- (factor - 1) * (centre - anchor) --
+-            // and keeps its (already compressed) width. Shifting it by the projection's centre
+-            // instead put the item against the screen edge, outside the wheel it belongs to.
+-            if (wide_aspect)
+-                shift_polygon(polygon, (factor - 1.0f) * (panel_mid_x - anchor));
++            if (content_scale != 1.0f)
++                scale_polygon_both(polygon, panel_mid_x, panel_mid_y, content_scale);
++            shift_polygon(polygon, (panel_sx - 1.0f) * (panel_mid_x - ax),
++                          (panel_sy - 1.0f) * (panel_mid_y - ay));
+             handled.push_back(polygon);
+         }
++        scale_polygon(panel.quad, ax, ay, panel_sx, panel_sy);
++        handled.push_back(panel.quad);
+     }
+-    // The rest of this function is the widescreen overlay pass. A FOV-only change has already
+-    // done all it needs to the panel contents and must not touch the screen-space HUD.
+-    if (!wide_aspect)
+-        return adjusted;
++    // The rest of this function is the overlay pass. A FOV-only change has already done all it
++    // needs to the panel contents and must not touch the screen-space HUD.
++    if (!wide_aspect && !hud_shrink)
++        return touched.size();
+ 
+     // A screen-space overlay is a four-vertex quad at one depth in front of the world. The HUD,
+     // its digits and its text are all drawn that way; the 3D effects that also sit in front of
+@@ -795,7 +839,9 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width,
+             if (!bounds(polygon, lo, hi, min_x, max_x, min_y, max_y))
+                 continue;
+             const float scale = std::max(1.0f, std::max(std::fabs(lo), std::fabs(hi)));
+-            if (hi - lo > kRelative * scale || lo <= world_z)
++            if (hi - lo > kRelative * scale)
++                continue;
++            if (!(lo > world_z || on_hud_ladder(lo)))
+                 continue;
+             // One overlay can be several quads: the digits of a counter, the glyphs of a menu
+             // line. They share a depth, so group them and scale the group as one element. The
+@@ -821,16 +867,21 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width,
+         }
+     }
+ 
+-    // Scale one group's quads about `anchor`. A group that spans the screen is the background
+-    // plane (it deliberately overshoots) or a full-screen fade/letterbox, not an aspect-anchored
+-    // element; leave it alone.
+-    auto apply = [&](float anchor, const Group& group) {
++    // Widescreen squeezes x; a HUD scale shrinks both axes. A group that spans the screen is the
++    // background plane (it deliberately overshoots) or a full-screen fade/letterbox, not an
++    // anchored element; leave it alone. So is one that spans the full height when the HUD is
++    // scaled: that is a fade or a vertical bar, and shrinking it would tear it.
++    const float overlay_sx = (wide_aspect ? factor : 1.0f) * (hud_shrink ? hud_scale : 1.0f);
++    const float overlay_sy = hud_shrink ? hud_scale : 1.0f;
++    auto apply = [&](float ax, float ay, const Group& group) {
+         if (group.max_x - group.min_x > width * 0.9f)
+             return;
++        if (hud_shrink && group.max_y - group.min_y > height * 0.9f)
++            return;
+         for (Polygon* polygon : group.quads) {
+             if (is_handled(polygon))
+                 continue;
+-            scale_polygon(polygon, anchor);
++            scale_polygon(polygon, ax, ay, overlay_sx, overlay_sy);
+         }
+     };
+ 
+@@ -873,38 +924,39 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width,
+         }
+     }
+ 
+-    // Each cluster's anchor comes from its union: the centre line for a centred element, the
+-    // near edge for one at the side.
++    // Each cluster's anchor comes from its union: the centre line for a centred element, the near
++    // edge for one at the side, and for a HUD scale the top or bottom edge for one above or below
++    // the middle band. The bounds are clamped to the picture inside anchor_x/anchor_y.
+     for (std::size_t i = 0; i < groups.size(); ++i) {
+         if (small(groups[i]) || wide(groups[i]) || find(i) != i)
+             continue;
+         float min_x = groups[i].min_x, max_x = groups[i].max_x;
++        float min_y = groups[i].min_y, max_y = groups[i].max_y;
+         for (std::size_t j = 0; j < groups.size(); ++j) {
+             if (find(j) != i)
+                 continue;
+             min_x = std::min(min_x, groups[j].min_x);
+             max_x = std::max(max_x, groups[j].max_x);
++            min_y = std::min(min_y, groups[j].min_y);
++            max_y = std::max(max_y, groups[j].max_y);
+         }
+         if (max_x - min_x > width * 0.9f)
+             continue;
+-        const float mid = 0.5f * (min_x + max_x);
+-        float anchor = width * 0.5f;
+-        if (mid < width / 3.0f)
+-            anchor = min_x;
+-        else if (mid > width * (2.0f / 3.0f))
+-            anchor = max_x;
++        const float ax = anchor_x(min_x, max_x);
++        const float ay = anchor_y(min_y, max_y);
+         for (std::size_t j = 0; j < groups.size(); ++j) {
+             if (find(j) == i)
+-                apply(anchor, groups[j]);
++                apply(ax, ay, groups[j]);
+         }
+     }
+     // A small glyph that found no larger element to attach to stays centred on the thing it
+     // labels (a damage number, a stand-alone counter).
+     for (std::size_t i = 0; i < groups.size(); ++i) {
+         if (small(groups[i]) && find(i) == i)
+-            apply(0.5f * (groups[i].min_x + groups[i].max_x), groups[i]);
++            apply(0.5f * (groups[i].min_x + groups[i].max_x),
++                  0.5f * (groups[i].min_y + groups[i].max_y), groups[i]);
+     }
+-    return adjusted;
++    return touched.size();
+ }
+ 
+ }  // namespace dream::render
+diff --git a/render/src/view_main.cpp b/render/src/view_main.cpp
+index e57cb03..43c1eb5 100644
+--- a/render/src/view_main.cpp
++++ b/render/src/view_main.cpp
+@@ -99,8 +99,10 @@ int main(int argc, char** argv) {
+     const char* regs_path = nullptr;
+     double aspect = 0.0;
+     // --hud-fov SCALE: the projection's FOV scale (1 / tan(fov/2), 90 degrees = 1), so a captured
+-    // frame can be checked with the same HUD-model correction the boot applies.
++    // frame can be checked with the same HUD-model correction the boot applies. --hud-scale N: the
++    // same HUD scale the boot offers (0.5 = half size), for seeing where the elements land.
+     float hud_fov = 1.0f;
++    float hud_scale = 1.0f;
+     dream::render::vk::FrameGeometry geometry;
+     for (int i = 1; i < argc; ++i) {
+         if (!std::strcmp(argv[i], "--frames") && i + 1 < argc)
+@@ -143,6 +145,8 @@ int main(int argc, char** argv) {
+         }
+         else if (!std::strcmp(argv[i], "--hud-fov") && i + 1 < argc)
+             hud_fov = static_cast<float>(std::strtod(argv[++i], nullptr));
++        else if (!std::strcmp(argv[i], "--hud-scale") && i + 1 < argc)
++            hud_scale = static_cast<float>(std::strtod(argv[++i], nullptr));
+         else if (argv[i][0] != '-')
+             path = argv[i];
+     }
+@@ -290,13 +294,15 @@ int main(int argc, char** argv) {
+ 
+     // --aspect: apply the same HUD/overlay compression the boot uses, for checking a captured
+     // frame at a widescreen aspect. The viewer window stays 4:3; the compressed image is what the
+-    // presenter would stretch into the wide window.
+-    if (aspect > 0.0 || std::fabs(hud_fov - 1.0f) > 1e-6f) {
++    // presenter would stretch into the wide window. --hud-scale applies the same HUD scale too.
++    if (aspect > 0.0 || std::fabs(hud_fov - 1.0f) > 1e-6f || std::fabs(hud_scale - 1.0f) > 1e-6f) {
+         const float factor = aspect > 0.0 ? static_cast<float>((4.0 / 3.0) / aspect) : 1.0f;
+         const std::size_t n = dream::render::compress_screen_overlays(
+-            decoder.frame(), factor, geometry.width, hud_fov);
+-        std::printf("  hud: %zu polygon(s) adjusted (aspect factor %.4f, fov scale %.4f)\n", n,
+-                    static_cast<double>(factor), static_cast<double>(hud_fov));
++            decoder.frame(), factor, geometry.width, hud_fov, hud_scale, geometry.height);
++        std::printf("  hud: %zu polygon(s) adjusted (aspect factor %.4f, fov scale %.4f, hud scale "
++                    "%.4f)\n",
++                    n, static_cast<double>(factor), static_cast<double>(hud_fov),
++                    static_cast<double>(hud_scale));
+     }
+ 
+     // A screenshot is a one-frame job: without --frames the viewer is interactive and would wait
+diff --git a/render/src/vk/window.cpp b/render/src/vk/window.cpp
+index 8484a42..44618b8 100644
+--- a/render/src/vk/window.cpp
++++ b/render/src/vk/window.cpp
+@@ -21,7 +21,8 @@ constexpr SDL_Scancode kScancodes[static_cast<unsigned>(Control::Count)] = {
+     SDL_SCANCODE_UP,     SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,
+     SDL_SCANCODE_Z,      SDL_SCANCODE_X,    SDL_SCANCODE_A,    SDL_SCANCODE_S,
+     SDL_SCANCODE_RETURN, SDL_SCANCODE_Q,    SDL_SCANCODE_W,    SDL_SCANCODE_F12,
+-    SDL_SCANCODE_F11,    SDL_SCANCODE_F10,  SDL_SCANCODE_F1,   SDL_SCANCODE_ESCAPE,
++    SDL_SCANCODE_F11,    SDL_SCANCODE_F10,  SDL_SCANCODE_F9,   SDL_SCANCODE_F1,
++    SDL_SCANCODE_ESCAPE,
+ };
+ 
+ // The same controls on a pad, so somebody rebinding a pad does not have to reach for the keyboard
+@@ -34,8 +35,8 @@ constexpr SDL_GamepadButton kNavButtons[static_cast<unsigned>(Control::Count)] =
+     SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_SOUTH,     SDL_GAMEPAD_BUTTON_EAST,
+     SDL_GAMEPAD_BUTTON_INVALID,    SDL_GAMEPAD_BUTTON_INVALID,   SDL_GAMEPAD_BUTTON_START,
+     SDL_GAMEPAD_BUTTON_INVALID,    SDL_GAMEPAD_BUTTON_INVALID,   SDL_GAMEPAD_BUTTON_INVALID,
+-    SDL_GAMEPAD_BUTTON_INVALID,    SDL_GAMEPAD_BUTTON_INVALID,   SDL_GAMEPAD_BUTTON_BACK,
+-    SDL_GAMEPAD_BUTTON_EAST,
++    SDL_GAMEPAD_BUTTON_INVALID,    SDL_GAMEPAD_BUTTON_INVALID,   SDL_GAMEPAD_BUTTON_INVALID,
++    SDL_GAMEPAD_BUTTON_BACK,       SDL_GAMEPAD_BUTTON_EAST,
+ };
+ 
+ // SDL knows the commercial pads by GUID. A generic one -- a DirectInput stick, an 8BitDo in DInput
+diff --git a/render/tests/test_display_list.cpp b/render/tests/test_display_list.cpp
+index 1d5c051..11be9e3 100644
+--- a/render/tests/test_display_list.cpp
++++ b/render/tests/test_display_list.cpp
+@@ -1134,3 +1134,222 @@ TEST_CASE("a translucent strip sorts by its mean depth") {
+     empty.count = 3;
+     CHECK(polygon_sort_depth(frame, empty) == doctest::Approx(0.0f));
+ }
++
++// A HUD scale is a display preference rather than a correction: every screen-space element is drawn
++// smaller about its own anchor, so a corner element stays in its corner and a centred one stays on
++// the centre line. The values are the real HUD of a capture (frame 6903): the health bar is 256x64
++// at z 8.0711 with its digits just in front at z 10.0711, and the bottom-right cluster is the
++// compass at z 11102 with the wisp icon below it and the "0" inside that. The full-screen fade is
++// left alone, and so would be anything spanning the full height.
++TEST_CASE("a 50 % HUD scale shrinks each element about its anchor") {
++    Frame frame;
++    auto quad = [&](float x0, float y0, float x1, float y1, float z) {
++        Polygon p;
++        p.first = static_cast<u32>(frame.vertices.size());
++        p.count = 4;
++        const float xs[4] = {x0, x1, x0, x1};
++        const float ys[4] = {y0, y0, y1, y1};
++        for (int i = 0; i < 4; ++i) {
++            Vertex v;
++            v.x = xs[i];
++            v.y = ys[i];
++            v.z = z;
++            frame.vertices.push_back(v);
++        }
++        frame.lists[2].push_back(p);
++        return p.first;
++    };
++    // The world's near plane is 7.0711: one triangle with a depth span puts it there.
++    Polygon world;
++    world.first = 0;
++    world.count = 3;
++    const float wx[3] = {0, 640, 0}, wy[3] = {0, 0, 480}, wz[3] = {0.5f, 0.5f, 7.0711f};
++    for (int i = 0; i < 3; ++i) {
++        Vertex v;
++        v.x = wx[i];
++        v.y = wy[i];
++        v.z = wz[i];
++        frame.vertices.push_back(v);
++    }
++    frame.lists[0].push_back(world);
++
++    const u32 bar = quad(192, 400, 448, 464, 8.0711f);
++    const u32 fill = quad(192, 400, 429, 464, 9.0711f);
++    const u32 digit0 = quad(304, 422.5f, 307, 435.5f, 10.0711f);
++    const u32 digit1 = quad(309, 422.5f, 319, 435.5f, 10.0711f);
++    const u32 digit2 = quad(321, 422.5f, 331, 435.5f, 10.0711f);
++    const u32 digit3 = quad(333, 422.5f, 343, 435.5f, 10.0711f);
++    const u32 compass = quad(532, 304, 628, 400, 11102.0f);
++    const u32 face = quad(548.5f, 320.5f, 611.5f, 383.5f, 11101.0f);
++    const u32 wisp = quad(568, 392, 632, 456, 10900.0f);
++    const u32 zero = quad(593, 416, 606, 434, 10990.0f);
++    const u32 fade = quad(0, 0, 640, 480, 32700.0f);
++
++    // Ten polygons: the bar, its fill, four digits, the compass and its face, the wisp icon and its
++    // "0". The full-screen fade is not anchored to anything and is left alone.
++    CHECK(compress_screen_overlays(frame, 1.0f, 640.0f, 1.0f, 0.5f) == 10);
++
++    // The health bar is bottom-centre: its centre line at x 320 and its bottom edge at y 464 stay.
++    CHECK(frame.vertices[bar].x == doctest::Approx(256.0f));
++    CHECK(frame.vertices[bar + 1].x == doctest::Approx(384.0f));
++    CHECK(frame.vertices[bar].y == doctest::Approx(432.0f));
++    CHECK(frame.vertices[bar + 2].y == doctest::Approx(464.0f));
++    // The fill rides the same anchor and keeps its proportion inside the bar.
++    CHECK(frame.vertices[fill].x == doctest::Approx(256.0f));
++    CHECK(frame.vertices[fill + 1].x == doctest::Approx(374.5f));
++    // The digits are part of that element: 304..307 about 320 becomes 312..313.5, and their height
++    // shrinks about the bar's bottom edge (422.5 -> 443.25, 435.5 -> 449.75), staying inside it.
++    CHECK(frame.vertices[digit0].x == doctest::Approx(312.0f));
++    CHECK(frame.vertices[digit0 + 1].x == doctest::Approx(313.5f));
++    CHECK(frame.vertices[digit0].y == doctest::Approx(443.25f));
++    CHECK(frame.vertices[digit0 + 2].y == doctest::Approx(449.75f));
++    CHECK(frame.vertices[digit1].x == doctest::Approx(314.5f));
++    CHECK(frame.vertices[digit1 + 1].x == doctest::Approx(319.5f));
++    CHECK(frame.vertices[digit2].x == doctest::Approx(320.5f));
++    CHECK(frame.vertices[digit2 + 1].x == doctest::Approx(325.5f));
++    CHECK(frame.vertices[digit3].x == doctest::Approx(326.5f));
++    CHECK(frame.vertices[digit3 + 1].x == doctest::Approx(331.5f));
++
++    // The bottom-right cluster keeps its right edge (632) and its bottom edge (456).
++    CHECK(frame.vertices[compass].x == doctest::Approx(582.0f));
++    CHECK(frame.vertices[compass + 1].x == doctest::Approx(630.0f));
++    CHECK(frame.vertices[compass].y == doctest::Approx(380.0f));
++    CHECK(frame.vertices[compass + 2].y == doctest::Approx(428.0f));
++    // The needle inside the compass ring shares its anchor instead of hugging its own centre.
++    CHECK(frame.vertices[face].x == doctest::Approx(590.25f));
++    CHECK(frame.vertices[face + 1].x == doctest::Approx(621.75f));
++    CHECK(frame.vertices[face].y == doctest::Approx(388.25f));
++    CHECK(frame.vertices[face + 2].y == doctest::Approx(419.75f));
++    // The wisp icon below the compass moves with the cluster, and its "0" stays centred in it.
++    CHECK(frame.vertices[wisp].x == doctest::Approx(600.0f));
++    CHECK(frame.vertices[wisp + 1].x == doctest::Approx(632.0f));
++    CHECK(frame.vertices[wisp].y == doctest::Approx(424.0f));
++    CHECK(frame.vertices[wisp + 2].y == doctest::Approx(456.0f));
++    CHECK(frame.vertices[zero].x == doctest::Approx(612.5f));
++    CHECK(frame.vertices[zero + 1].x == doctest::Approx(619.0f));
++    CHECK(frame.vertices[zero].y == doctest::Approx(436.0f));
++    CHECK(frame.vertices[zero + 2].y == doctest::Approx(445.0f));
++    CHECK(frame.vertices[zero].x >= frame.vertices[wisp].x);
++    CHECK(frame.vertices[zero + 1].x <= frame.vertices[wisp + 1].x);
++
++    // The fade covers the screen and is not an element: both axes are untouched.
++    CHECK(frame.vertices[fade].x == doctest::Approx(0.0f));
++    CHECK(frame.vertices[fade + 1].x == doctest::Approx(640.0f));
++    CHECK(frame.vertices[fade].y == doctest::Approx(0.0f));
++    CHECK(frame.vertices[fade + 2].y == doctest::Approx(480.0f));
++
++    // A HUD scale of one is a no-op.
++    CHECK(compress_screen_overlays(frame, 1.0f, 640.0f, 1.0f, 1.0f) == 0);
++    // A flat screen has no near plane to measure overlays against and is not a HUD frame.
++    Frame flat;
++    CHECK(compress_screen_overlays(flat, 1.0f, 640.0f, 1.0f, 0.5f) == 0);
++}
++
++// The item wheel's rotating 3D model is projected with the world, and its place is the wheel's
++// centre. A HUD scale has to shrink the wheel and the model together, or the vial ends up outside
++// its ring. The wheel panel is the real one: 256x256 at z 7.0711 against the left edge, running
++// below the bottom of the 480-line picture (its bottom is y 561), which is why the anchor is
++// clamped to the visible bottom edge.
++TEST_CASE("a 50 % HUD scale keeps the item model inside its wheel") {
++    Frame frame;
++    auto quad = [&](float x0, float y0, float x1, float y1, float z) {
++        Polygon p;
++        p.first = static_cast<u32>(frame.vertices.size());
++        p.count = 4;
++        const float xs[4] = {x0, x1, x0, x1};
++        const float ys[4] = {y0, y0, y1, y1};
++        for (int i = 0; i < 4; ++i) {
++            Vertex v;
++            v.x = xs[i];
++            v.y = ys[i];
++            v.z = z;
++            frame.vertices.push_back(v);
++        }
++        frame.lists[2].push_back(p);
++        return p.first;
++    };
++    // The world's near plane is 7.9831, above the panel's own depth.
++    const u32 world = quad(400, 400, 420, 420, 0.5f);
++    frame.vertices[world + 1].z = 7.9831f;
++    // The wheel panel and the item model submitted inside it.
++    const u32 panel = quad(1, 305, 257, 561, 7.0711f);
++    Polygon model;
++    model.first = static_cast<u32>(frame.vertices.size());
++    model.count = 3;
++    const float mx[3] = {100, 150, 120}, my[3] = {350, 350, 400},
++                mz[3] = {7.3f, 7.3f, 7.9f};
++    for (int i = 0; i < 3; ++i) {
++        Vertex v;
++        v.x = mx[i];
++        v.y = my[i];
++        v.z = mz[i];
++        frame.vertices.push_back(v);
++    }
++    frame.lists[2].push_back(model);
++    const u32 model_first = model.first;
++    // A part of the model a little behind the panel's own depth. The model rotates, so its
++    // triangles run either side of the wheel's 1/w: the item preview in the Asengath level reaches
++    // 6.92 against a panel at 7.07, and leaving those parts unscaled tore the item into two.
++    Polygon back;
++    back.first = static_cast<u32>(frame.vertices.size());
++    back.count = 3;
++    const float bx[3] = {90, 140, 115}, by[3] = {360, 360, 410};
++    for (int i = 0; i < 3; ++i) {
++        Vertex v;
++        v.x = bx[i];
++        v.y = by[i];
++        v.z = 6.9f;
++        frame.vertices.push_back(v);
++    }
++    frame.lists[2].push_back(back);
++    const u32 back_first = back.first;
++    // A world triangle behind the panel, inside the same rectangle and submitted after it, is not
++    // part of the model: its depth keeps it with the world.
++    Polygon behind;
++    behind.first = static_cast<u32>(frame.vertices.size());
++    behind.count = 3;
++    for (int i = 0; i < 3; ++i) {
++        Vertex v;
++        v.x = 100.0f + 20.0f * i;
++        v.y = 380.0f;
++        v.z = 0.5f;
++        frame.vertices.push_back(v);
++    }
++    frame.lists[2].push_back(behind);
++    const u32 behind_first = behind.first;
++
++    CHECK(compress_screen_overlays(frame, 1.0f, 640.0f, 1.0f, 0.5f) == 3);
++    // The panel keeps its left edge (1) and shrinks about its own centre vertically, because it
++    // runs off the bottom of the picture (305..561 on a 480-line screen): 1..257 becomes 1..129,
++    // and 305..561 becomes 369..497 about y 433.
++    CHECK(frame.vertices[panel].x == doctest::Approx(1.0f));
++    CHECK(frame.vertices[panel + 1].x == doctest::Approx(129.0f));
++    CHECK(frame.vertices[panel].y == doctest::Approx(369.0f));
++    CHECK(frame.vertices[panel + 2].y == doctest::Approx(497.0f));
++    // The model is scaled about the panel's old centre (129, 433) and moved by as much as that
++    // centre moved under the panel's own scale: (0.5 - 1) * (129 - 1) = -64 on x, and 0 on y
++    // because the panel's centre is its anchor. So (100, 350) becomes (50.5, 391.5).
++    CHECK(frame.vertices[model_first].x == doctest::Approx(50.5f));
++    CHECK(frame.vertices[model_first + 1].x == doctest::Approx(75.5f));
++    CHECK(frame.vertices[model_first + 2].x == doctest::Approx(60.5f));
++    CHECK(frame.vertices[model_first].y == doctest::Approx(391.5f));
++    CHECK(frame.vertices[model_first + 2].y == doctest::Approx(416.5f));
++    // It keeps its place in the ring: the centroid's offset from the panel's centre is halved, not
++    // thrown away, so the vial is centred in the wheel just as the title drew it.
++    const float old_cx = (100.0f + 150.0f + 120.0f) / 3.0f;
++    const float old_cy = (350.0f + 350.0f + 400.0f) / 3.0f;
++    const float new_cx = (frame.vertices[model_first].x + frame.vertices[model_first + 1].x +
++                          frame.vertices[model_first + 2].x) / 3.0f;
++    const float new_cy = (frame.vertices[model_first].y + frame.vertices[model_first + 1].y +
++                          frame.vertices[model_first + 2].y) / 3.0f;
++    CHECK(new_cx - 65.0f == doctest::Approx(0.5f * (old_cx - 129.0f)));
++    CHECK(new_cy - 433.0f == doctest::Approx(0.5f * (old_cy - 433.0f)));
++    // The part behind the panel's depth is the model too: (90, 360) at 6.9 becomes (45.5, 396.5).
++    CHECK(frame.vertices[back_first].x == doctest::Approx(45.5f));
++    CHECK(frame.vertices[back_first].y == doctest::Approx(396.5f));
++    CHECK(frame.vertices[back_first + 1].x - frame.vertices[back_first].x ==
++          doctest::Approx(25.0f));
++    // The world triangle behind the panel is untouched.
++    CHECK(frame.vertices[behind_first].x == doctest::Approx(100.0f));
++    CHECK(frame.vertices[behind_first + 2].x == doctest::Approx(140.0f));
++}
+diff --git a/runtime/boot/boot_main.cpp b/runtime/boot/boot_main.cpp
+index ea82484..15f59c6 100644
+--- a/runtime/boot/boot_main.cpp
++++ b/runtime/boot/boot_main.cpp
+@@ -753,14 +753,17 @@ struct Live {
+         // whole frame back, which would make those 4/3 too wide. Compress them by the same factor,
+         // about each element's own anchor, to undo the presenter's stretch on them. A FOV change is
+         // the other half: it zooms the item wheel's projected model inside a panel that stays in
+-        // screen space, so the panel pass also undoes that zoom about the panel's centre.
+-        if (uses_depth && (wide_x_factor != 1.0f || hud_fov_scale != 1.0f)) {
++        // screen space, so the panel pass also undoes that zoom about the panel's centre. A HUD
++        // scale is the player's own preference and shrinks each of those elements in place.
++        if (uses_depth && (wide_x_factor != 1.0f || hud_fov_scale != 1.0f || hud_scale != 1.0f)) {
+             const std::size_t overlays = dream::render::compress_screen_overlays(
+-                decoder.frame(), wide_x_factor, static_cast<float>(kGuestWidth), hud_fov_scale);
++                decoder.frame(), wide_x_factor, static_cast<float>(kGuestWidth), hud_fov_scale,
++                hud_scale, static_cast<float>(kGuestHeight));
+             if (overlays && std::getenv("DREAM_TRACE_SCENE"))
+-                std::printf("  hud: %zu polygon(s) adjusted (aspect %.4f, fov %.4f)\n", overlays,
+-                            static_cast<double>(wide_x_factor),
+-                            static_cast<double>(hud_fov_scale));
++                std::printf(
++                    "  hud: %zu polygon(s) adjusted (aspect %.4f, fov %.4f, scale %.4f)\n",
++                    overlays, static_cast<double>(wide_x_factor),
++                    static_cast<double>(hud_fov_scale), static_cast<double>(hud_scale));
+         }
+         // PT_ALPHA_REF: the punch-through threshold the guest chose, which changes per scene.
+         geometry.alpha_ref = static_cast<float>(pvr_.reg(0x11C) & 0xFFu) / 255.0f;
+@@ -1395,6 +1398,11 @@ struct Live {
+             show_fps = !show_fps;
+             fps_mark = {};  // start the next average fresh rather than from whenever it last ran
+         }
++        // F9 swaps between the HUD size the run was started with and a half-size one, so the
++        // player can see what the HUD covers without leaving the game. The next render picks the
++        // value up; nothing about the guest changes either way.
++        if (window.pressed(dream::render::vk::Control::ToggleHud))
++            hud_scale = hud_scale != 1.0f ? 1.0f : hud_small;
+         if (window.pressed(dream::render::vk::Control::Screenshot))
+             screenshot();
+         if (window.pressed(dream::render::vk::Control::Capture))
+@@ -1928,6 +1936,10 @@ struct Live {
+     // 90 degrees = 1). HUD panels stay in screen space, so their projected 3D contents are scaled
+     // back by this in compress_screen_overlays.
+     float hud_fov_scale = 1.0f;
++    // --hud-scale: how much of its authored size every screen-space HUD element is drawn at (1 is
++    // the title's own). F9 toggles between this and a half-size HUD, so a player can compare.
++    float hud_scale = 1.0f;
++    float hud_small = 0.5f;
+     float gamma = 1.0f;
+     // --frame-interpolation: between two guest frames, draw the geometry halfway between them
+     // instead of presenting the same picture twice. The history is the decoded vertex stream, not a
+@@ -2501,6 +2513,11 @@ void usage(const char* argv0, std::FILE* out) {
+         "  --gamma VALUE          display gamma for the finished picture, 0.5 to 2.0 (1.0 is the\n"
+         "                         title's own). Above 1 lifts the dark and mid tones. Presentation\n"
+         "                         only: an F11 capture keeps the guest's unmodified framebuffer.\n"
++        "  --hud-scale N          draw the HUD at N times its authored size, 0.25 to 1.0 (0.5 is\n"
++        "                         half size). Each element shrinks about its own screen edge or\n"
++        "                         centre, so the compass stays in its corner and the health bar on\n"
++        "                         the centre line; the item wheel's model shrinks with its ring.\n"
++        "                         F9 toggles it in the window. Presentation only, like --gamma.\n"
+         "  --present-rate N       present N frames a second while the guest keeps its 60 Hz\n"
+         "                         logic; the extra presents repeat a picture unless\n"
+         "                         --frame-interpolation is on\n"
+@@ -2561,8 +2578,8 @@ void usage(const char* argv0, std::FILE* out) {
+         "  --list-audio-devices   print the playback devices, one per line, and exit\n"
+         "\n"
+         "In the window: arrow keys are the d-pad, Z X A S are A B X Y, return is start, Q and W\n"
+-        "are the triggers, F10 toggles the frame-rate counter, F11 captures the frame, F12 writes\n"
+-        "a screenshot, escape quits.\n"
++        "are the triggers, F9 toggles a half-size HUD, F10 toggles the frame-rate counter, F11\n"
++        "captures the frame, F12 writes a screenshot, escape quits.\n"
+         "\n"
+         "How long to run:\n"
+         "  --max-frames N         stop after N guest frames. Without it, and without\n"
+@@ -2746,6 +2763,11 @@ int run(int argc, char** argv) {
+     // 1 lifts dark and mid tones, below 1 deepens them. It never touches the guest framebuffer.
+     double gamma = 1.0;
+     bool gamma_set = false;
++    // --hud-scale N: draw every screen-space HUD element at N times its authored size (0.5 is half).
++    // A display preference, like gamma: the guest's own framebuffer and the F11 capture keep the
++    // title's size.
++    double hud_scale_value = 1.0;
++    bool hud_scale_set = false;
+     // --rtc-seed N: a fixed console clock, so two runs of the same build do the same thing and can
+     // be compared. Any non-zero value will do; the number itself only changes the date a title
+     // shows.
+@@ -2874,6 +2896,18 @@ int run(int argc, char** argv) {
+             gamma = value;
+             gamma_set = true;
+         }
++        else if (!std::strcmp(argv[i], "--hud-scale") && i + 1 < argc) {
++            const char* text = argv[++i];
++            char* end = nullptr;
++            const double value = std::strtod(text, &end);
++            if (end == text || *end != '\0' || value < 0.25 || value > 1.0) {
++                std::fprintf(stderr,
++                             "--hud-scale takes a scale from 0.25 to 1.0 (0.5 is half size)\n");
++                return 2;
++            }
++            hud_scale_value = value;
++            hud_scale_set = true;
++        }
+         else if (!std::strcmp(argv[i], "--interpret"))
+             interpret_all = true;
+         else if (!std::strcmp(argv[i], "--wav") && i + 1 < argc)
+@@ -3171,6 +3205,22 @@ int run(int argc, char** argv) {
+     }
+     if (gamma_set)
+         std::printf("gamma: %.3f (presentation only; the guest framebuffer is unchanged)\n", gamma);
++    // A HUD scale is a display preference like gamma: it moves screen-space overlay geometry in the
++    // renderer and leaves the guest alone, so nothing the title does changes.
++    float hud_scale = 1.0f;
++    float hud_small = 0.5f;
++    if (hud_scale_set) {
++        if (hud_scale_value < 0.25f || hud_scale_value > 1.0f) {
++            std::fprintf(stderr, "--hud-scale takes a scale from 0.25 to 1.0 (0.5 is half size)\n");
++            return 2;
++        }
++        hud_scale = static_cast<float>(hud_scale_value);
++        // F9 toggles between this and a half-size HUD unless the player asked for another size,
++        // which then becomes the "small" end of the toggle.
++        hud_small = static_cast<float>(hud_scale_value != 1.0 ? hud_scale_value : 0.5);
++        std::printf("hud: elements at %.0f%% of their authored size (F9 toggles)\n",
++                    static_cast<double>(hud_scale * 100.0f));
++    }
+     std::unique_ptr<dream::gdrom::Disc> disc;
+     if (cfg.disc_image) {
+         disc = dream::gdrom::open_disc(*cfg.disc_image, err);
+@@ -3569,6 +3619,8 @@ int run(int argc, char** argv) {
+                                   ? static_cast<float>((4.0 / 3.0) / aspect)
+                                   : 1.0f;
+         live->hud_fov_scale = hud_fov_scale;
++        live->hud_scale = hud_scale;
++        live->hud_small = hud_small;
+         // After the window, because resolving a binding's name to a code needs SDL initialised.
+         live->bindings_path =
+             bindings_file_set ? bindings_file : dream::render::vk::default_bindings_path();

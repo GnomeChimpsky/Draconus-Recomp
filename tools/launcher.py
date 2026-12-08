@@ -163,6 +163,9 @@ DEFAULTS = {
     "haptics_resistance_zone": 1,
     "haptics_speaker_level": 60,
     "gamma": 100,
+    # Half-size in-game HUD. A display preference like gamma: the guest, the menus and an F11
+    # capture are untouched.
+    "hud_small": False,
     "crash_log": False,
     "check_updates": True,
 }
@@ -1046,6 +1049,10 @@ def build_command(image: str, s: dict, extra: list[str] | None = None) -> list[s
     gamma = int(s.get("gamma") or 100)
     if gamma != 100:
         cmd += ["--gamma", "%.2f" % (gamma / 100.0)]
+    # The small HUD is a toggle, so 0.5 is the only value it asks for. Half is the whole point: it
+    # frees the screen without making the numbers unreadable.
+    if s.get("hud_small"):
+        cmd += ["--hud-scale", "0.5"]
     if not s.get("audio", True):
         cmd += ["--no-audio"]
     else:
@@ -1323,6 +1330,12 @@ TABS = [
         {"kind": "check", "key": "vsync", "label": "VSync",
          "help": "On, the picture is presented in step with the display. Off, it is presented "
                  "immediately, which tears but removes the display's pacing."},
+        {"kind": "check", "key": "hud_small", "label": "Smaller HUD (50%)",
+         "help": "Draws every in-game HUD element at half size: the health bar, the compass, the "
+                 "item wheel and the item inside it. Nothing moves to a new place -- each element "
+                 "shrinks about its own screen edge or centre, so the compass stays in its corner "
+                 "and the item stays in the wheel. Menus, the title and an F11 capture keep the "
+                 "title's own size. F9 toggles it in game."},
         {"kind": "combo", "key": "display_mode", "label": "Display mode",
          "values": [("Windowed", "windowed"),
                     ("Borderless fullscreen", "borderless"),
@@ -2303,6 +2316,8 @@ class Launcher(tk.Tk):
             bits.append("%d Hz present" % int(s["present_rate"]))
         if s.get("frame_interpolation"):
             bits.append("interpolated")
+        if s.get("hud_small"):
+            bits.append("half-size HUD")
         display_mode = str(s.get("display_mode", "windowed"))
         if display_mode != "windowed":
             bits.append(display_mode)
@@ -2595,6 +2610,12 @@ def selftest() -> int:
     if "--gamma" in cmd:
         failures.append("default gamma still passed --gamma")
 
+    cmd = build_command(image, dict(base, hud_small=True))
+    expect("smaller HUD", cmd, ["--hud-scale", "0.5"])
+    cmd = build_command(image, dict(base))
+    if "--hud-scale" in cmd:
+        failures.append("default HUD size still passed --hud-scale")
+
     # The version comparison the update check depends on. A release tag and the launcher's own
     # number are written differently -- v1.0.0 against 1.0 -- and a pre-release must not be offered
     # as an upgrade over the release it precedes.
@@ -2826,6 +2847,17 @@ def check_ui(app: Launcher) -> list[str]:
     if "--gamma" not in cmd or "1.25" not in cmd:
         failures.append("brightness / gamma slider lost --gamma 1.25: %s" % " ".join(cmd))
     app.vars["gamma"].set(100)
+
+    # The small-HUD toggle is a checkbox, so a tick has to reach the command line and a clear has
+    # to take the flag away again.
+    app.vars["hud_small"].set(True)
+    cmd = build_command(app.image_path or "disc.gdi", app.collect())
+    if "--hud-scale" not in cmd or "0.5" not in cmd:
+        failures.append("smaller-HUD checkbox lost --hud-scale 0.5: %s" % " ".join(cmd))
+    app.vars["hud_small"].set(False)
+    cmd = build_command(app.image_path or "disc.gdi", app.collect())
+    if "--hud-scale" in cmd:
+        failures.append("cleared smaller-HUD kept --hud-scale: %s" % " ".join(cmd))
 
     # The volume slider must reach the command line; a Scale that only moves its own handle is
     # the same defect as a combo that only changes its text.

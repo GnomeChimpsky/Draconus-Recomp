@@ -13,6 +13,7 @@ this is measured against. This file is the pick-up point.
 | Play the game | `.\play-draconus.bat` | movies, menus, gameplay, input; deterministic |
 | Field of view | launcher **Field of view**, `-Fov 75` or `--fov 75` | vertical FOV 60-120 (90 default); zooms both axes, HUD unchanged, item wheel's model scaled/raised to stay in its ring; composes with widescreen. Above 90° the launcher warns that the game's region visibility can cull at the far edges and models can pop in when the camera turns |
 | Brightness / gamma | launcher **Brightness / gamma**, `-Gamma 1.25` or `--gamma 1.25` | display gamma 0.5-2.0 (1.0 default), applied in the presentation shader and to the counter overlay; 1.0 is byte-identical; F11/F12 keep the guest framebuffer, `--screenshot-presented` shows the adjusted screen |
+| Smaller HUD | launcher **Smaller HUD (50%)**, `-SmallHud` or `--hud-scale 0.5` (F9 toggles) | every screen-space HUD element at half size about its own edge/centre; item wheel's model shrinks with its ring; menus, the title and F11/F12 keep the guest framebuffer |
 | Play the machine-translated path | `.\play-draconus.bat -Translated` | **600 frames and 1,800 frames, no fault, 0 task switches** |
 | Determinism check | `--rtc-seed 1000000` twice | identical cycles, GD-ROM sectors, TA chunks |
 | Translated vs interpreted parity | same 600-frame run | identical PVR/Maple counters; 41 cycles apart in 1.97 billion |
@@ -569,7 +570,17 @@ launch, not in the game logic, and are fixed:
   surface exists so a hybrid laptop uses a GPU that can present to it. Carried by patches
   0010-0012.
 
-M7 remains open for the later levels, the credits, and any coverage gap they expose.
+**Asengath start (2026-12-08).** Loading the owner's `DRACONUS.003` card entry and dismissing the
+Asengath level card crashed the 1.2.5 release with a host stack overflow (`0xC00000FD`; host stack
+`fn_0c0ca42c__resume+0xBD7` / `call_indirect+0x224` repeating, guest `pc = pr = 0x0C2452F6`,
+`r15 = 0x8C483830`). The guest parser at `0x0C0CA42C` loops with a constant `jmp` back to its own
+entry; the emitter lowered that as a tail call, so each iteration kept a host frame. The fix makes a
+constant in-function `jmp`/`braf` a `goto` and keeps a genuine external tail call as it was. Ledger
+entry 056, patch `0023-emitted-jmp-self-loop.patch`. The same save now runs through the story text
+and into Asengath gameplay (16,000 frames clean); the level has not been played to the end.
+
+M7 remains open for the rest of Asengath and the later levels, the credits, and any coverage gap they
+expose.
 
 ## Next phase
 
@@ -686,6 +697,43 @@ was already close to its budget.
 
 Carried by `patches/0021-resolutions-above-1440p.patch` and ledger entry 054; the render suite's
 window-size cases pin 5x/6x/8x, and the launcher's `--selftest` and `--smoke` pin the 5x/6x rows.
+
+## A smaller HUD (2026-12-08)
+
+Asked for from play: a toggle that draws every in-game HUD element at 50 % while keeping each one
+where it is — in particular the 3D item inside the 2D item wheel. The HUD is screen-space art, so
+this is a renderer preference and nothing else: the guest's framebuffer, the game's logic and an F11
+capture are unchanged.
+
+`--hud-scale N` (0.25-1.0, 0.5 is half size), `F9` in the window, the launcher's **Smaller HUD
+(50%)** and `-SmallHud` all set the same value. Each element is scaled about its own anchor — the
+screen edge it sits against, or the centre line when it straddles the middle of the picture. An
+element that runs off the screen is anchored at its own centre on that axis (the wheel's panel
+reaches y 561 on a 480-line screen). The health bar keeps its centre line and bottom edge, the
+compass stays in its corner, and the item wheel's panel and its rotating model shrink together about
+the panel's centre, so the item stays in its ring.
+
+Two things the real captures taught, both fixed in the pass:
+
+* **The near HUD is not always in front of the world.** The overlay pass used "in front of the
+  nearest world geometry" to recognise a HUD element. In an Asengath gameplay frame the world
+  reached 8.8991 while the health bar's frame sat at 8.0711, so the frame was left at full size
+  while its own fill and digits shrank. The title draws its near HUD on a fixed ladder one unit of
+  1/w above the wheel panel (`panel_z + 1`, `+2`, `+3`), and a panel is always drawn, so that
+  ladder is the second way to recognise an element. The same frame also showed the widescreen
+  version of the fault: at 16:9 the frame was not compressed while the fill was.
+* **A rotating model is not flat.** The wheel's contents window assumed the model sat in front of
+  its panel; the Asengath item preview runs 0.15 behind and 1.83 in front of the wheel's depth, so
+  the parts outside the window were not scaled and the item was torn in two. The window is now
+  0.5 behind to 2.5 in front.
+
+Evidence: `dream_render_tests` **136 cases / 5,298 assertions** (new cases use the capture's HUD
+numbers and the real wheel panel, plus a model part behind it and a world triangle that must stay
+put); `ctest` 6/6 (dcdisc skipped); launcher `--selftest` and `--smoke` pass. `capture-000.ta`
+renders **byte-identically** to the pre-change renderer with the default, and 15 polygons move at
+50 %. The live Asengath frame (guest 15004, 3,056 polygons) moves 272 at 50 %: the item preview stays
+whole in its corner and the bar's frame, fill and digits move as one. Carried by
+`patches/0024-hud-scale.patch` and ledger entry 057.
 
 ## Things that cost time and should not be repeated
 

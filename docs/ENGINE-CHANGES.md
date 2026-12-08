@@ -3356,6 +3356,71 @@ reproduce the working engine for every file 0021 touches. Four files still diffe
 the working tree and in no patch — the same kind of gap patch 053 found, left alone here because
 that investigation is still in progress.
 
+## Patch 057: a smaller HUD (2026-12-08)
+
+Asked for from play: a toggle that draws every in-game HUD element at 50 % and leaves each one where
+it was, so the item model in the item wheel does not drift out of its ring. The HUD is screen-space
+art, so this belongs in the renderer's overlay pass and nowhere else: the guest's framebuffer, the
+game's own logic and an F11 capture are untouched. `compress_screen_overlays` gains `hud_scale` and
+`height`, and a value of 1 is the exact previous path.
+
+* **Each element is scaled about its own anchor.** On each axis that is the screen edge it sits
+  against, or the centre line when it straddles the middle third — the rule the widescreen pass
+  already used for x. An element that runs off the screen is anchored at its own centre on that
+  axis instead: the item wheel's 256x256 panel reaches y 561 on a 480-line screen, and anchoring it
+  to that off-screen edge dragged the visible wheel toward the corner. The health bar keeps its
+  centre line and its bottom edge, the compass keeps the bottom-right corner, the wisp counter and
+  its "0" ride with the compass.
+* **A panel's model shrinks with it.** The wheel's panel is scaled about the same anchor, and its
+  contents are scaled about the panel's centre and then moved by as much as that centre moved. The
+  item is therefore still centred in its ring, at half size. The FOV correction composes (both are
+  uniform scales about that centre), and the contents' x is still not compressed a second time by
+  the widescreen factor.
+* **A screen that spans the picture is left alone**, and so is an element that spans the full
+  height: a fade, a backdrop or a letterbox bar is not an element and shrinking it would tear it.
+  The 3D effects drawn as triangles (the darkness around the player, a shadow) are world effects,
+  not HUD, and stay as they are.
+* **The near HUD is found by its depth ladder, not only by "in front of the world".** The title
+  draws its near HUD on a ladder one unit of 1/w above the wheel panel: the health bar's frame,
+  fill and digits are at `panel_z + 1`, `+2` and `+3` in both levels measured. The overlay test was
+  `lo > world_z`, which is scene-dependent: in an Asengath gameplay capture the world reached 8.8991
+  while the bar's frame sat at 8.0711, so the frame kept its authored size while its own fill and
+  digits shrank — the "half size" render showed a full-size ornate bar around a half-size core.
+  A panel is the HUD's signature (the closed wheel panel is always drawn), so its ladder is a second
+  way to recognise an element. The same scene also exposed the widescreen version of the bug: at
+  16:9 the frame was not compressed while the fill was.
+* **A rotating model is not flat.** The wheel's contents window was `panel_z + 0.05 .. +1.5`, which
+  assumed the model sits in front of its panel. The Asengath item preview runs from 6.92 (0.15
+  behind the wheel's 7.07) to 8.90 (1.83 in front), so the parts outside the window were left
+  unscaled and the item was torn into two pieces. The window is now `-0.5 .. +2.5`: it holds a
+  rotating model and still leaves the pause menu's splash (+3.8) and the world behind the wheel
+  (≈6 units back) alone.
+
+The feature is `--hud-scale N` (0.25–1.0; 0.5 is half size), and `F9` swaps between it and 1.0 in
+the window (`Control::ToggleHud`, SDL scancode F9). `dream_render_view --hud-scale` applies the same
+pass to a capture. The launcher's Graphics tab gets a **Smaller HUD (50%)** checkbox and
+`-SmallHud` names it on `play-draconus.ps1`; the title TOML is untouched (this is a display
+preference, not a projection hook).
+
+**Verified.** `dream_render_tests` passes **136 cases / 5,298 assertions**; the two new cases use
+the real HUD from a capture (frame 6903: the 256x64 bar at z 8.0711, its fill at 9.0711, its digits
+at 10.0711, the compass at 11102, the wisp icon and its "0") and the real wheel panel (256x256 at
+7.0711, x 1..257, y 305..561, model at 7.3-7.9), including a model part behind the panel and a world
+triangle behind it that must stay put. `ctest` in `engine/build-test` is 6/6 (dcdisc skipped);
+`tools\launcher.py --selftest` and `--smoke` pass. On the capture, the default render is
+**byte-identical** to the pre-change renderer (`ImageChops.difference` finds no pixel), and
+`--hud-scale 0.5` adjusts 15 polygons. In the live Asengath frame (guest 15004, 3,056 polygons) it
+adjusts 272; the item preview stays one piece in its wheel corner and the health bar's frame, fill
+and digits shrink together. `--hud-scale 0.5` on a 15,000-frame run prints
+`hud: elements at 50% of their authored size (F9 toggles)` and `--hud-scale 2.0` is refused. A
+windowed gameplay run of the boot itself logs `hud: 144 polygon(s) adjusted (aspect 1.0000, fov
+1.0000, scale 0.5000)` on 1,505 frames, so the option reaches the renderer and not only the parser.
+
+Carried by `patches/0024-hud-scale.patch`, which touches `render/include/dream/render/display_list.h`,
+`render/include/dream/render/vk/window.h`, `render/src/display_list.cpp`, `render/src/vk/window.cpp`,
+`render/src/view_main.cpp`, `render/tests/test_display_list.cpp` and `runtime/boot/boot_main.cpp`,
+and applies after 0023.
+
 ## Validation against the engine's own tests (2026-11-06)
 
 All five local changes are carried by a build with `-DDREAM_BUILD_TESTS=ON`

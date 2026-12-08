@@ -38,6 +38,7 @@
         "haptics": "false",
         "haptics_triggers": "false",
         "gamma": "100",
+        "hud_small": "false",
         "audio": "true",
         "audio_volume": "100",
         "crash_log": "false"
@@ -126,6 +127,17 @@
         { "label": "On", "set": { "fps": "true" } }
       ],
       "defaults": { "fps": "false" }
+    },
+    {
+      "id": "hud_small",
+      "label": "Smaller HUD (50%)",
+      "group": "Display",
+      "help": "Draws every in-game HUD element at half size. Each one shrinks about its own screen edge or centre, so the compass stays in its corner and the item stays in its wheel. F9 toggles it in game.",
+      "choices": [
+        { "label": "Off", "set": { "hud_small": "false" } },
+        { "label": "On", "set": { "hud_small": "true" } }
+      ],
+      "defaults": { "hud_small": "false" }
     },
     {
       "id": "controls",
