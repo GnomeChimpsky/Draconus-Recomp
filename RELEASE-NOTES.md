@@ -26,6 +26,10 @@ and the launcher updates itself in place as before.
   element could stay full size because it sat behind the scene's nearest geometry, and the item model
   could be torn because its depth range ran outside the contents window. The guest framebuffer, the
   game's logic and F11 captures are unchanged; with no scale the render is byte-identical to 1.2.5.
+* **The bar keeps its size.** The health bar could flash back to its full size for a frame when the
+  item wheel was not drawn and the scene's nearest geometry sat in front of it. A centred bar is
+  now recognised by its screen shape as well as by the wheel panel's depth ladder, and its fill and
+  digits share the bar's anchor.
 * Nothing else changed: no gameplay, audio or save changes.
 
 ## 1.2.5 — 2026-11-25

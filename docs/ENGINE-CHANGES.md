@@ -3476,6 +3476,34 @@ Carried by `patches/0023-emitted-jmp-self-loop.patch`, which touches
 plus this patch was applied to a fresh pinned tree and reproduces the working tree for every file it
 touches.
 
+## Patch 058: the centre HUD bar keeps its size without the wheel panel (2026-12-08)
+
+The 1.2.6 HUD scale still flashed the health bar back to full size during play. The overlay pass
+found the near HUD through the item wheel's panel: a 256x256 quad at 7.0711, with the bar's frame,
+fill and digits on the ladder at +1, +2 and +3. That assumed the wheel panel is drawn every gameplay
+frame. A 12,000-frame New Game trace shows it is not: 3,446 of 3,513 3D frames had no panel at all,
+and in close shots the bar's frame sits behind the scene's nearest geometry (8.0711 against 8.8991
+in the original Asengath capture). With no panel and the world in front, the frame failed both
+tests and was left at its authored size while its fill and digits shrank; as the camera moved, the
+frame flickered between the two.
+
+A centre bar is now also recognised by its screen shape: an on-screen flat quad from 128 px wide to
+90% of the picture, 16-96 px high, centred on the middle half of the screen, at the near-HUD depth
+(the panel slab's range, with an absolute 4-16 fallback so a close camera cannot push it out). Its
+rectangle becomes a region; quads one to three 1/w units above it, inside that rectangle, are the
+fill and digits and join the same group, so they share the bar's anchor. The wheel-panel ladder is
+still tried first and is unchanged. A world triangle is still a triangle and a world quad outside
+the bar's rectangle is still excluded.
+
+Carried by `patches/0025-hud-bar-shape.patch`, which touches `render/src/display_list.cpp` and
+`render/tests/test_display_list.cpp` and applies after 0024.
+
+**Verified.** `dream_render_tests` passes 137 cases / 5,307 assertions, including a frame whose
+world is in front of the bar with no panel: the bar, fill and digits all shrink about the centre
+line and the bar's bottom edge. A 12,000-frame Asengath run keeps the HUD pass on all 4,737
+gameplay frames (15 polygons with no panel, 115 with the wheel's model), and the default render is
+unchanged.
+
 ## Validation against the engine's own tests (2026-11-06)
 
 All five local changes are carried by a build with `-DDREAM_BUILD_TESTS=ON`

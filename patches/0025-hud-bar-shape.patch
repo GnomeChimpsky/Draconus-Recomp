@@ -1,0 +1,159 @@
+diff --git a/render/src/display_list.cpp b/render/src/display_list.cpp
+index e6d179e..0945859 100644
+--- a/render/src/display_list.cpp
++++ b/render/src/display_list.cpp
+@@ -831,6 +831,54 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width, fl
+         std::vector<Polygon*> quads;
+     };
+     std::vector<Group> groups;
++    // The health bar is a 256x64 centred quad at the near HUD depth, with its fill one 1/w unit
++    // in front and its digits two or three. It has to be recognised even when no item-wheel panel
++    // is drawn: gameplay draws the wheel only on some frames, and the frame sits behind the
++    // scene's nearest geometry in close shots, so "in front of the world" alone drops it and the
++    // bar flashes back to full size. The bar's screen shape is stable, so the shape is the second
++    // signature; the quad's own contents then ride with it.
++    struct Region {
++        float z = 0, min_x = 0, max_x = 0, min_y = 0, max_y = 0;
++    };
++    struct Deferred {
++        Polygon* quad = nullptr;
++        float z = 0, min_x = 0, max_x = 0, min_y = 0, max_y = 0;
++    };
++    std::vector<Region> regions;
++    std::vector<Deferred> deferred;
++    const float hud_band_lo = std::min(world_z * 0.25f, 4.0f);
++    const float hud_band_hi = std::max(world_z * 4.0f, 16.0f);
++    auto near_hud_bar = [&](float z, float min_x, float max_x, float min_y, float max_y) {
++        const float w = max_x - min_x, h = max_y - min_y;
++        if (!(min_x >= 0.0f && min_y >= 0.0f && max_x <= width && max_y <= height))
++            return false;
++        if (w < 128.0f || w > width * 0.9f || h < 16.0f || h > 96.0f)
++            return false;
++        const float mid = 0.5f * (min_x + max_x);
++        if (mid < width * 0.25f || mid > width * 0.75f)
++            return false;
++        return z >= hud_band_lo && z <= hud_band_hi;
++    };
++    auto add_to_group = [&](Polygon& polygon, float lo, float min_x, float max_x, float min_y,
++                            float max_y) {
++        const float z_tolerance = 1e-6f * std::max(1.0f, std::fabs(lo));
++        Group* group = nullptr;
++        for (Group& g : groups) {
++            if (std::fabs(g.z - lo) <= z_tolerance) {
++                group = &g;
++                break;
++            }
++        }
++        if (!group) {
++            groups.push_back(Group{lo, min_x, max_x, min_y, max_y, {}});
++            group = &groups.back();
++        }
++        group->min_x = std::min(group->min_x, min_x);
++        group->max_x = std::max(group->max_x, max_x);
++        group->min_y = std::min(group->min_y, min_y);
++        group->max_y = std::max(group->max_y, max_y);
++        group->quads.push_back(&polygon);
++    };
+     for (auto& list : frame.lists) {
+         for (Polygon& polygon : list) {
+             if (is_handled(&polygon) || polygon.count != 4)
+@@ -841,29 +889,27 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width, fl
+             const float scale = std::max(1.0f, std::max(std::fabs(lo), std::fabs(hi)));
+             if (hi - lo > kRelative * scale)
+                 continue;
+-            if (!(lo > world_z || on_hud_ladder(lo)))
++            const bool bar = near_hud_bar(lo, min_x, max_x, min_y, max_y);
++            if (!(lo > world_z || on_hud_ladder(lo) || bar)) {
++                // The digits and the fill sit inside the bar's rectangle at one to three units
++                // above it. Hold them until every bar on the frame is known, then attach them.
++                if (min_x >= 0.0f && min_y >= 0.0f && max_x <= width && max_y <= height &&
++                    lo >= hud_band_lo && lo <= hud_band_hi)
++                    deferred.push_back(Deferred{&polygon, lo, min_x, max_x, min_y, max_y});
+                 continue;
+-            // One overlay can be several quads: the digits of a counter, the glyphs of a menu
+-            // line. They share a depth, so group them and scale the group as one element. The
+-            // tolerance stays far below the one-unit steps the title gives consecutive text
+-            // lines (32700, 32701, ...).
+-            const float z_tolerance = 1e-6f * std::max(1.0f, std::fabs(lo));
+-            Group* group = nullptr;
+-            for (Group& g : groups) {
+-                if (std::fabs(g.z - lo) <= z_tolerance) {
+-                    group = &g;
+-                    break;
+-                }
+             }
+-            if (!group) {
+-                groups.push_back(Group{lo, min_x, max_x, min_y, max_y, {}});
+-                group = &groups.back();
++            if (bar)
++                regions.push_back(Region{lo, min_x, max_x, min_y, max_y});
++            add_to_group(polygon, lo, min_x, max_x, min_y, max_y);
++        }
++    }
++    for (const Deferred& d : deferred) {
++        for (const Region& r : regions) {
++            if (d.z >= r.z - 0.5f && d.z <= r.z + 3.5f && d.min_x >= r.min_x &&
++                d.max_x <= r.max_x && d.min_y >= r.min_y && d.max_y <= r.max_y) {
++                add_to_group(*d.quad, d.z, d.min_x, d.max_x, d.min_y, d.max_y);
++                break;
+             }
+-            group->min_x = std::min(group->min_x, min_x);
+-            group->max_x = std::max(group->max_x, max_x);
+-            group->min_y = std::min(group->min_y, min_y);
+-            group->max_y = std::max(group->max_y, max_y);
+-            group->quads.push_back(&polygon);
+         }
+     }
+ 
+diff --git a/render/tests/test_display_list.cpp b/render/tests/test_display_list.cpp
+index 11be9e3..1f427e5 100644
+--- a/render/tests/test_display_list.cpp
++++ b/render/tests/test_display_list.cpp
+@@ -742,6 +742,47 @@ TEST_CASE("widescreen compresses screen overlays about their anchors") {
+     CHECK(compress_screen_overlays(flat, 0.75f, 640.0f) == 0);
+ }
+ 
++// The health bar's frame sits at the near HUD depth, sometimes behind the scene's nearest
++// geometry, and gameplay does not always draw the item-wheel panel the depth ladder starts from.
++// Its 256x64 centred shape has to keep it in the HUD pass, and its fill and digits move with it.
++TEST_CASE("a HUD scale keeps the centre bar scaled when the panel is absent") {
++    Frame frame;
++    auto quad = [&](float x0, float y0, float x1, float y1, float z) {
++        Polygon p;
++        p.first = static_cast<u32>(frame.vertices.size());
++        p.count = 4;
++        const float xs[4] = {x0, x1, x0, x1};
++        const float ys[4] = {y0, y0, y1, y1};
++        for (int i = 0; i < 4; ++i) {
++            Vertex v;
++            v.x = xs[i];
++            v.y = ys[i];
++            v.z = z;
++            frame.vertices.push_back(v);
++        }
++        frame.lists[0].push_back(p);
++        return p.first;
++    };
++    // The world's nearest geometry is in front of the bar, and no panel is drawn.
++    const u32 world = quad(-100, -100, 740, 580, 7.071f);
++    frame.vertices[world + 1].z = 10.878f;
++    CHECK(frame_uses_depth(frame));
++    const u32 bar = quad(192, 400, 448, 464, 8.071f);
++    const u32 fill = quad(192, 400, 448, 464, 9.071f);
++    const u32 digit = quad(300, 418, 310, 431, 10.071f);
++
++    CHECK(compress_screen_overlays(frame, 1.0f, 640.0f, 1.0f, 0.5f, 480.0f) == 3);
++    // The bar is anchored at the centre line x = 320 and the bottom edge y = 464.
++    CHECK(frame.vertices[bar].x == doctest::Approx(256.0f));
++    CHECK(frame.vertices[bar + 1].x == doctest::Approx(384.0f));
++    CHECK(frame.vertices[bar].y == doctest::Approx(432.0f));
++    CHECK(frame.vertices[bar + 2].y == doctest::Approx(464.0f));
++    // The fill and the digits share that anchor instead of drifting inside the bar.
++    CHECK(frame.vertices[fill].x == doctest::Approx(256.0f));
++    CHECK(frame.vertices[digit].x == doctest::Approx(310.0f));
++    CHECK(frame.vertices[digit].y == doctest::Approx(441.0f));
++}
++
+ // The item wheel is a large flat HUD panel with a rotating 3D model submitted inside its bounds.
+ // The panel is drawn below the world's near depth, so it is not one of the small overlay quads;
+ // the panel pass has to move the model with it or the model drifts out of the wheel. The model
