@@ -1,0 +1,137 @@
+diff --git a/translator/src/emit/emit.cpp b/translator/src/emit/emit.cpp
+index 2ae5185..0e55526 100644
+--- a/translator/src/emit/emit.cpp
++++ b/translator/src/emit/emit.cpp
+@@ -1013,6 +1013,24 @@ private:
+             }
+             case Op::BRAF:
+             case Op::JMP: {
++                // A computed jump whose register holds a constant target is a plain branch when the
++                // target is a block of this same function. SHC writes a loop that way: the body
++                // reloads the function's own entry and jumps to it. Emitting that as the generic
++                // tail call would push one host frame per iteration, and a long loop then overflows
++                // the host stack even though the guest stack is untouched. Draconus's text parser
++                // (0x0C0CA42C, reached when a level card is dismissed) is exactly this shape.
++                // Another discovered function's entry keeps the tail-call path: that call sets up
++                // its own PR discipline, which a goto into this body would not.
++                std::uint32_t k = 0;
++                const bool constant = constant_in_register(current_block_start(pc), pc, ins.m, k);
++                const std::uint32_t direct = normalise(ins.op == Op::BRAF ? pc + 4 + k : k);
++                if (constant && blocks_.count(direct) &&
++                    (direct == spec_.entry || !known_.count(direct))) {
++                    emit_slot();
++                    out << "        " << irq_check_if_backedge(direct, pc) << "goto "
++                        << label(direct) << ";\n";
++                    break;
++                }
+                 if (ins.op == Op::BRAF)
+                     out << "        const std::uint32_t target = " << hexu(pc + 4) << " + "
+                         << R(ins.m) << ";\n";
+diff --git a/translator/tests/CMakeLists.txt b/translator/tests/CMakeLists.txt
+index 50dad1b..e3e9b66 100644
+--- a/translator/tests/CMakeLists.txt
++++ b/translator/tests/CMakeLists.txt
+@@ -4,6 +4,7 @@ add_executable(dream_translator_tests
+   test_config.cpp
+   test_symbols.cpp
+   test_switch.cpp
++  test_emit.cpp
+ )
+ target_include_directories(dream_translator_tests SYSTEM PRIVATE ${DREAM_ROOT}/third_party/doctest)
+ target_link_libraries(dream_translator_tests PRIVATE dream::translator)
+diff --git a/translator/tests/test_emit.cpp b/translator/tests/test_emit.cpp
+new file mode 100644
+index 0000000..d137b28
+--- /dev/null
++++ b/translator/tests/test_emit.cpp
+@@ -0,0 +1,90 @@
++#include <cstdint>
++#include <initializer_list>
++#include <string>
++#include <vector>
++
++#include "dream/translator/emit.h"
++
++#include "doctest.h"
++
++using dream::translator::EmitOptions;
++using dream::translator::EmitResult;
++using dream::translator::FunctionSpec;
++using dream::translator::Image;
++
++namespace {
++
++Image words(std::uint32_t base, std::initializer_list<std::uint16_t> values) {
++    Image img;
++    img.base = base;
++    for (std::uint16_t w : values) {
++        img.bytes.push_back(static_cast<std::uint8_t>(w));
++        img.bytes.push_back(static_cast<std::uint8_t>(w >> 8));
++    }
++    return img;
++}
++
++Image with_literal(std::uint32_t base, std::initializer_list<std::uint16_t> code,
++                   std::uint32_t literal_addr, std::uint32_t literal) {
++    Image img = words(base, code);
++    const std::size_t offset = literal_addr - base;
++    img.bytes.resize(offset + 4);
++    img.bytes[offset + 0] = static_cast<std::uint8_t>(literal);
++    img.bytes[offset + 1] = static_cast<std::uint8_t>(literal >> 8);
++    img.bytes[offset + 2] = static_cast<std::uint8_t>(literal >> 16);
++    img.bytes[offset + 3] = static_cast<std::uint8_t>(literal >> 24);
++    return img;
++}
++
++EmitResult emit_one(const Image& img, std::uint32_t end) {
++    std::vector<FunctionSpec> fns = {{img.base, end, "fn_0c010000"}};
++    EmitOptions opt;
++    return dream::translator::emit_unit(img, fns, opt);
++}
++
++}  // namespace
++
++// SHC writes a loop as a computed jump back to the function's own entry:
++//   0c010000  mov.l @(2,pc),r1   ; r1 = 0c010000
++//   0c010002  jmp @r1
++//   0c010004  nop                ; delay slot
++//   0c010006  rts
++//   0c010008  nop                ; delay slot
++//   0c01000c  .long 0c010000
++// The jump is a back-edge, not a tail call: emitting it through call_indirect would push a host
++// frame per iteration, so a long loop overflows the host stack while the guest stack is untouched.
++TEST_CASE("emit: a constant jmp back to the entry is a loop, not a recursive call") {
++    const Image img = with_literal(0x0C010000u, {0xD102, 0x412B, 0x0009, 0x000B, 0x0009},
++                                   0x0C01000Cu, 0x0C010000u);
++    const EmitResult r = emit_one(img, 0x0C010010u);
++    CHECK(r.source.find("goto L_0c010000;") != std::string::npos);
++    CHECK(r.source.find("call_indirect(c, m, target)") == std::string::npos);
++}
++
++// A constant jmp to a block that another branch already established in this function is an
++// ordinary branch too.
++TEST_CASE("emit: a constant jmp to a block in the same function is a branch") {
++    // 0c010000  bt 0c01000a        ; makes 0c01000a a block
++    // 0c010002  nop
++    // 0c010004  mov.l @(2,pc),r1   ; r1 = 0c010010
++    // 0c010006  jmp @r1
++    // 0c010008  nop                ; delay slot
++    // 0c01000a  nop                ; the branch and jump target
++    // 0c01000c  rts
++    // 0c01000e  nop                ; delay slot
++    // 0c010010  .long 0c01000a
++    const Image img =
++        with_literal(0x0C010000u, {0x8903, 0x0009, 0xD102, 0x412B, 0x0009, 0x0009, 0x000B, 0x0009},
++                     0x0C010010u, 0x0C01000Au);
++    const EmitResult r = emit_one(img, 0x0C010014u);
++    CHECK(r.source.find("goto L_0c01000a;") != std::string::npos);
++}
++
++// A constant whose target is outside the function still goes through the function table; only a
++// branch that stays inside is lowered as one.
++TEST_CASE("emit: a constant jmp to another function stays a tail call") {
++    const Image img = with_literal(0x0C010000u, {0xD102, 0x412B, 0x0009, 0x000B, 0x0009},
++                                   0x0C01000Cu, 0x0C020000u);
++    const EmitResult r = emit_one(img, 0x0C010010u);
++    CHECK(r.source.find("call_indirect(c, m, target)") != std::string::npos);
++}

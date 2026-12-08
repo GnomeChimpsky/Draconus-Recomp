@@ -399,6 +399,36 @@ handler legitimately modifies `SPC` (as a scheduler does), when is that a switch
 corrupted frame — and should the runtime validate the `SPC` it resumes at (e.g. reject a value
 outside the guest's code ranges) rather than resuming anywhere?
 
+## E. Fixed: a constant self-jump must be a branch, not a recursive call (2026-12-08)
+
+This is a general emitter defect, not a Draconus quirk. SHC writes a loop as a computed jump back to
+the function's own entry, with the target in a literal pool:
+
+```
+0c0cb484  mov.l 0cb48c,r1   ; pool: 0x8C0CA42C, the function's entry
+0c0cb486  jmp @r1
+0c0cb488  nop
+```
+
+`jmp @rN` is a tail transfer; the loop must keep `r15` unchanged. The emitter recovered a computed
+jump only when it looked like a switch table, and otherwise emitted
+`c.pc = pc; call_indirect(c, m, target); return;`. That is a host call per iteration. A long loop
+therefore grows the host stack without bound and eventually faults with `0xC00000FD`, while the
+guest stack is untouched. Draconus's frontend text parser (`0x0C0CA42C`) is that shape and its host
+frame is large enough (the generated prologue probes more than a page) that Asengath's story text
+overflows the 1 MB stack after a few hundred iterations.
+
+The lowering now checks the same `constant_in_register` analysis the `JSR` path uses: when the target
+is a constant loaded in the same block and normalises to a block of the current function, the delay
+slot runs and control leaves through `goto L_target` (with the standard back-edge interrupt poll). A
+constant outside the function, or inside it but not a block start, still goes through
+`call_indirect`, so a genuine tail call to another function is unchanged. Three translator cases pin
+the three outcomes (`translator/tests/test_emit.cpp`).
+
+The failure and the fix are recorded in `docs/ENGINE-CHANGES.md` entry 056 and carried by
+`patches/0023-emitted-jmp-self-loop.patch`. A title with the same loop shape and a similarly large
+frame can hit this even if the loop is short; the fix removes the dependency on iteration count.
+
 ## Environment notes
 
 * Windows 10/11 x64, MSVC 19.44, CMake 3.31, Ninja, Vulkan SDK 1.4.363.0, SDL3 3.2.28

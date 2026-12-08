@@ -3421,6 +3421,61 @@ Carried by `patches/0024-hud-scale.patch`, which touches `render/include/dream/r
 `render/src/view_main.cpp`, `render/tests/test_display_list.cpp` and `runtime/boot/boot_main.cpp`,
 and applies after 0023.
 
+## Patch 056: an emitted self-jump is a loop, not a recursive call (2026-12-08)
+
+Starting the Asengath level crashed the 1.2.5 release with `0xc00000fd` (stack overflow). The crash
+log's host stack repeats `fn_0c0ca42c__resume+0xBD7` → `call_indirect+0x224` under the interrupt
+poll (`on_poll` → `advance_to` → …). The guest state was identical in the owner's log and in a local
+reproduction — `pc = pr = 0x0C2452F6`, `r15 = 0x8C483830`, sr `0x…0101` — which is how the two were
+matched. The repeated pair is the guest's own loop: each iteration left one more host frame behind,
+and the scheduler path above it is simply where the stack hit its guard page.
+
+**The guest code is a loop.** At `0x0C0CB484` the frontend text parser loads its own entry,
+
+```
+0c0cb484  mov.l 0xc0cb48c,r1   ; the pool holds 0x8C0CA42C, this function's entry
+0c0cb486  jmp @r1              ; loop
+0c0cb488  nop                  ; delay slot
+...
+0c0cb48c  .long 0x8C0CA42C
+```
+
+`jmp @rN` is a tail transfer in SH-4, so on the console each iteration re-enters the loop head with
+`r15` unchanged. The emitter only recovered a computed jump when it looked like a switch table; with
+no table it fell through to `call_indirect(c, m, target); return;`, which is a *call*. Every iteration
+therefore stayed on the host stack. `fn_0c0ca42c` is a large generated function whose prologue probes
+more than a page (`__chkstk` appears at `+0xBD7`), so a few hundred iterations exhaust the 1 MB host
+stack while the guest's own stack is untouched. The parser walks the Asengath story text, so the
+length of that text decides when the crash happens; the owner's save reproduced it at frame 1336 and
+the local scripted load at frame 9601, with an identical stack and guest state.
+
+**Fix.** In the `JMP`/`BRAF` lowering, a target that is a constant loaded in the same block (the
+`constant_in_register` analysis the `JSR` path already uses) and that normalises to a block of this
+same function is emitted as `goto L_target`, after the delay slot and with the usual back-edge
+interrupt poll. That is exactly the hardware branch and keeps the host stack flat. A constant target
+outside the function, inside it but not a block start, or at another discovered function's entry
+keeps the existing `call_indirect` path, so a genuine tail call to another function is unchanged. A
+jump whose target is only known at run time still takes the indirect path; that shape has not
+appeared in this title, and closing it would need a tail-call trampoline in the runtime rather than
+the emitter's constant analysis.
+
+The three new cases in `translator/tests/test_emit.cpp` pin the self-entry loop (the Draconus shape),
+a constant jump to another block of the same function, and a constant jump to a function outside the
+range (which must stay a tail call). `dream_translator_tests` is 20 cases / 141 assertions;
+`dream_emit_tests` 10 / 107,225 including 51 golden replays; `dream_runtime_tests` 79 / 121,178;
+`dream_render_tests` 136 / 5,298.
+
+**Verified end to end on the owner's card.** Loading `DRACONUS.003`, dismissing the Asengath level
+card and pressing Start crashed the 1.2.5 build at frame 9601 with the stack above. The patched build
+runs 16,000 frames through the level card, the story text and into Asengath gameplay (character,
+HUD and compass visible; `pc 0x0c011574` at the stop), with 0 untranslated call targets. A 12,000-frame
+headless run is also clean. The level has not been played to the end.
+
+Carried by `patches/0023-emitted-jmp-self-loop.patch`, which touches
+`translator/src/emit/emit.cpp` and `translator/tests`, and applies after 0021. The chain 0001–0021
+plus this patch was applied to a fresh pinned tree and reproduces the working tree for every file it
+touches.
+
 ## Validation against the engine's own tests (2026-11-06)
 
 All five local changes are carried by a build with `-DDREAM_BUILD_TESTS=ON`
