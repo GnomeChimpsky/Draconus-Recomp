@@ -5,6 +5,29 @@ Draconus-Recomp is a native Windows x64 static recompilation of *Draconus: Cult 
 disc and ships no game data. The [README](README.md) is the manual; the
 [quick start](README.md#quick-start) is the shortest way in.
 
+## 1.2.6 — 2026-12-08
+
+The Asengath crash and a smaller HUD. Windows x64; requirements, saves and settings are unchanged,
+and the launcher updates itself in place as before.
+
+* **Fixed the crash entering Asengath.** 1.2.5 ended Asengath's opening with `0xC00000FD` (stack
+  overflow). The guest's frontend text parser loops with `mov.l @(pool),r1; jmp @r1` back to its own
+  entry; the translator emitted that as a call plus return, so every iteration kept another host
+  frame and the 1 MB host stack overflowed while the guest stack was untouched. A constant self-jump
+  whose target is a block of the current function is now emitted as a loop after its delay slot,
+  with the usual back-edge interrupt poll; a target outside the function keeps the existing
+  `call_indirect` tail call. Three translator cases pin the three outcomes.
+* **Smaller HUD (50%).** A display preference, like gamma: `--hud-scale N` (0.25–1.0), F9 in the
+  window, the launcher's **Smaller HUD (50%)** checkbox, `-SmallHud` and the RecompLauncher setting.
+  Every screen-space element scales about its own anchor — the screen edge it sits against, or the
+  centre line when it straddles the middle of the picture — and an element running off the screen is
+  anchored at its own centre; a panel's projected model is scaled about the panel's centre and moved
+  with it, so the item stays in its ring. It also fixes two faults real frames exposed: a near HUD
+  element could stay full size because it sat behind the scene's nearest geometry, and the item model
+  could be torn because its depth range ran outside the contents window. The guest framebuffer, the
+  game's logic and F11 captures are unchanged; with no scale the render is byte-identical to 1.2.5.
+* Nothing else changed: no gameplay, audio or save changes.
+
 ## 1.2.5 — 2026-11-25
 
 Resolutions above 1440p. Windows x64; the requirements, saves and settings are unchanged, and the
