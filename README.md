@@ -8,7 +8,7 @@
 
 The game's own SH-4 code runs natively: it is translated ahead of time into C++, and the Dreamcast hardware, GD-ROM, controllers, video, AICA sound and the memory card, is replaced by native code. The launcher checks your dump against the known boot-executable hash and plays it; the boot program is read from the disc, so the release carries no disc assets.
 
-The first three levels have been played end to end from the owner's own disc. Later levels are not yet verified.
+The first six levels have been played end to end from the owner's own disc. Later levels are not yet verified.
 
 ## Install
 
