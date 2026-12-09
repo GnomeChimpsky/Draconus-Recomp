@@ -1,0 +1,430 @@
+diff --git a/render/include/dream/render/display_list.h b/render/include/dream/render/display_list.h
+index 40e2789..4871f91 100644
+--- a/render/include/dream/render/display_list.h
++++ b/render/include/dream/render/display_list.h
+@@ -93,13 +93,21 @@ struct Frame {
+ // not touch the interior boundary between two quads that share a larger texture.
+ bool polygon_tiles(const Frame& frame, const Polygon& polygon);
+ 
+-// The depth a translucent strip is sorted by, back to front: the mean of its vertices' 1/w. A
+-// renderer without the hardware's per-pixel sort has to order whole strips, and the mean decides a
+-// large flat surface better than its nearest vertex does. The octagonal grate under Draconus's
+-// minotaur has its near rim at 1/w 0.277 while the minotaur's skirt sits at 0.28-0.30; sorted by
+-// the nearest vertex the grate's strip came after some skirt strips and its bars were blended over
+-// the skirt. Its mean (0.21) is behind the skirt at every pixel that overlaps it.
+-float polygon_sort_depth(const Frame& frame, const Polygon& polygon);
++// The depth a translucent strip is sorted by, back to front: the area-weighted mean of its 1/w
++// over the part of the strip that is on the picture. A renderer without the hardware's per-pixel
++// sort has to order whole strips, and the mean decides a large flat surface better than its nearest
++// vertex does. The octagonal grate under Draconus's minotaur has its near rim at 1/w 0.277 while
++// the minotaur's skirt sits at 0.28-0.30; sorted by the nearest vertex the grate's strip came after
++// some skirt strips and its bars were blended over the skirt. Its mean (0.21) is behind the skirt
++// at every pixel that overlaps it.
++//
++// The clipping matters for corners the game projects far outside the screen with a near-plane 1/w:
++// a light shaft clipped against the camera has two corners hundreds of thousands of pixels away at
++// 1/w 7.07, and their unaveraged depth put the whole shaft next to the HUD, so it was blended over
++// the window it shines through. A polygon wholly on the picture keeps the plain vertex mean (for a
++// triangle the two are the same). `width`/`height` are the guest screen, 640x480 for this engine.
++float polygon_sort_depth(const Frame& frame, const Polygon& polygon, float width = 640.0f,
++                         float height = 480.0f);
+ 
+ // Whether the frame carries perspective geometry: at least one polygon whose vertices do not all
+ // share the same depth. A screen painted with 2D quads -- a title, an options page, a loading card --
+diff --git a/render/src/display_list.cpp b/render/src/display_list.cpp
+index 0945859..4b60290 100644
+--- a/render/src/display_list.cpp
++++ b/render/src/display_list.cpp
+@@ -486,14 +486,91 @@ bool polygon_tiles(const Frame& frame, const Polygon& polygon) {
+     return false;
+ }
+ 
+-float polygon_sort_depth(const Frame& frame, const Polygon& polygon) {
++float polygon_sort_depth(const Frame& frame, const Polygon& polygon, float width, float height) {
+     const std::size_t first = polygon.first;
+     const std::size_t last = std::min(frame.vertices.size(), first + polygon.count);
+     if (first >= last)
+         return 0.0f;
+-    float sum = 0.0f;
+-    for (std::size_t i = first; i < last; ++i) sum += frame.vertices[i].z;
+-    return sum / static_cast<float>(last - first);
++    const auto vertex_mean = [&] {
++        float sum = 0.0f;
++        for (std::size_t i = first; i < last; ++i) sum += frame.vertices[i].z;
++        return sum / static_cast<float>(last - first);
++    };
++    // A polygon that reaches outside the picture still carries the depth of its far-off corners.
++    // The light shafts are the case that matters: a quad clipped at the near plane has two corners
++    // hundreds of thousands of pixels away whose 1/w is the near-plane clamp (7.07), so averaging
++    // the corners says the shaft sits next to the HUD and its strips are drawn after the window
++    // they shine through. Clipping to the picture and averaging the visible piece sorts by what is
++    // actually on screen; a polygon wholly inside the picture keeps the old mean, because for a
++    // triangle the area-weighted centroid is exactly its corners' mean.
++    struct Point {
++        float x, y, z;
++    };
++    std::vector<Point> points;
++    points.reserve(last - first);
++    for (std::size_t i = first; i < last; ++i) {
++        const Vertex& v = frame.vertices[i];
++        points.push_back(Point{v.x, v.y, v.z});
++    }
++    const bool valid = std::isfinite(width) && std::isfinite(height) && width > 0.0f &&
++                       height > 0.0f && points.size() >= 3;
++    if (!valid)
++        return vertex_mean();
++    // Sutherland-Hodgman against the four screen edges. x and y are linear across the screen and
++    // so is 1/w, so an edge crossing's depth is the same linear interpolation the rasteriser does.
++    const auto clip_edge = [](std::vector<Point>& poly, unsigned edge, float bound) {
++        if (poly.empty())
++            return;
++        const bool horizontal = edge < 2;  // left/right clip x, top/bottom clip y
++        const bool keep_above = edge == 0 || edge == 2;
++        const auto inside = [&](const Point& p) {
++            const float coordinate = horizontal ? p.x : p.y;
++            return keep_above ? coordinate >= bound : coordinate <= bound;
++        };
++        std::vector<Point> out;
++        out.reserve(poly.size() + 4);
++        for (std::size_t i = 0; i < poly.size(); ++i) {
++            const Point& a = poly[i];
++            const Point& b = poly[(i + 1) % poly.size()];
++            const bool a_in = inside(a);
++            const bool b_in = inside(b);
++            if (a_in)
++                out.push_back(a);
++            if (a_in == b_in)
++                continue;
++            const float ca = horizontal ? a.x : a.y;
++            const float cb = horizontal ? b.x : b.y;
++            const float t = (bound - ca) / (cb - ca);
++            out.push_back(Point{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
++                                a.z + (b.z - a.z) * t});
++        }
++        poly.swap(out);
++    };
++    clip_edge(points, 0, 0.0f);
++    clip_edge(points, 1, width);
++    clip_edge(points, 2, 0.0f);
++    clip_edge(points, 3, height);
++    if (points.size() < 3)
++        return vertex_mean();
++    // Area-weighted mean of the triangles' centroids. Their depth is linear in screen space, so a
++    // fan's centroid depth is the corners' mean and the area is the weight the piece deserves.
++    double area_sum = 0.0;
++    double depth_sum = 0.0;
++    for (std::size_t i = 1; i + 1 < points.size(); ++i) {
++        const Point& a = points[0];
++        const Point& b = points[i];
++        const Point& c = points[i + 1];
++        const double area = std::fabs(static_cast<double>(b.x - a.x) * (c.y - a.y) -
++                                      static_cast<double>(b.y - a.y) * (c.x - a.x)) *
++                            0.5;
++        if (!(area > 0.0))
++            continue;
++        area_sum += area;
++        depth_sum += area * (static_cast<double>(a.z) + b.z + c.z) / 3.0;
++    }
++    if (!(area_sum > 0.0))
++        return vertex_mean();
++    return static_cast<float>(depth_sum / area_sum);
+ }
+ 
+ bool frame_uses_depth(const Frame& frame) {
+@@ -582,9 +659,14 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width, fl
+     // when it straddles the middle third. An element that runs off the screen -- the item wheel's
+     // 256x256 panel reaches y 561 on a 480-line screen -- is anchored at its own centre instead,
+     // because anchoring it to an edge that is not on the picture would drag the visible part out
+-    // of the frame.
+-    auto anchor_on = [](float lo, float hi, float extent) {
+-        if (lo < 0.0f || hi > extent)
++    // of the frame. `slack` is how far past an edge still counts as sitting against it: the wheel
++    // is drawn with its left edge at x -1 on some frames and x +1 on others, and treating that
++    // one-pixel rounding as "off the screen" flipped its anchor between its centre and its left
++    // edge, so the whole wheel and its item jumped 80 pixels sideways as the selection changed. The
++    // horizontal slack is wider than the vertical because the wheel really does overshoot the
++    // bottom by 80 pixels and must keep its centre anchor there.
++    auto anchor_on = [](float lo, float hi, float extent, float slack) {
++        if (lo < -slack || hi > extent + slack)
+             return 0.5f * (lo + hi);
+         const float mid = 0.5f * (lo + hi);
+         if (mid < extent / 3.0f)
+@@ -593,8 +675,10 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width, fl
+             return hi;
+         return extent * 0.5f;
+     };
+-    auto anchor_x = [&](float lo, float hi) { return anchor_on(lo, hi, width); };
+-    auto anchor_y = [&](float lo, float hi) { return anchor_on(lo, hi, height); };
++    auto anchor_x = [&](float lo, float hi) {
++        return anchor_on(lo, hi, width, width * 0.02f);
++    };
++    auto anchor_y = [&](float lo, float hi) { return anchor_on(lo, hi, height, 4.0f); };
+     // Scale one polygon about a point in the guest's screen space, per axis. The clip rectangle is
+     // in screen pixels too, so it has to move with the quad when a fill is clipped to its current
+     // value. A scale of one on an axis leaves that axis untouched.
+@@ -675,6 +759,52 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width, fl
+                std::isfinite(max_x) && std::isfinite(min_y) && std::isfinite(max_y);
+     };
+ 
++    // The health bar is a 256x64 centred quad at the near HUD depth, with its fill one 1/w unit in
++    // front and its digits two or three. It is recognised before the panel pass because a panel's
++    // rectangle can reach into the bar's row: the item wheel is a 256-pixel square at the left of
++    // the screen, and when it is rotated its bounds contain the bar's fill. The panel pass would
++    // then treat the fill as part of the wheel, scale it about the wheel's centre and move it left,
++    // and the bar would be drawn in two pieces with a gap between them. The bar is an element of
++    // its own: the panel pass leaves it, and everything inside its rectangle, to the overlay pass.
++    struct BarRegion {
++        float z = 0, min_x = 0, max_x = 0, min_y = 0, max_y = 0;
++    };
++    std::vector<BarRegion> bar_regions;
++    const float hud_band_lo = std::min(world_z * 0.25f, 4.0f);
++    const float hud_band_hi = std::max(world_z * 4.0f, 16.0f);
++    auto near_hud_bar = [&](float z, float min_x, float max_x, float min_y, float max_y) {
++        const float w = max_x - min_x, h = max_y - min_y;
++        if (!(min_x >= 0.0f && min_y >= 0.0f && max_x <= width && max_y <= height))
++            return false;
++        if (w < 128.0f || w > width * 0.9f || h < 16.0f || h > 96.0f)
++            return false;
++        const float mid = 0.5f * (min_x + max_x);
++        if (mid < width * 0.25f || mid > width * 0.75f)
++            return false;
++        return z >= hud_band_lo && z <= hud_band_hi;
++    };
++    for (auto& list : frame.lists) {
++        for (Polygon& polygon : list) {
++            if (polygon.count != 4)
++                continue;
++            float lo, hi, min_x, max_x, min_y, max_y;
++            if (!bounds(polygon, lo, hi, min_x, max_x, min_y, max_y))
++                continue;
++            const float scale = std::max(1.0f, std::max(std::fabs(lo), std::fabs(hi)));
++            if (hi - lo > kRelative * scale)
++                continue;
++            if (near_hud_bar(lo, min_x, max_x, min_y, max_y))
++                bar_regions.push_back(BarRegion{lo, min_x, max_x, min_y, max_y});
++        }
++    }
++    auto inside_bar = [&](float min_x, float max_x, float min_y, float max_y) {
++        for (const BarRegion& r : bar_regions)
++            if (min_x >= r.min_x - 1.0f && max_x <= r.max_x + 1.0f && min_y >= r.min_y - 1.0f &&
++                max_y <= r.max_y + 1.0f)
++                return true;
++        return false;
++    };
++
+     // A large flat four-vertex quad is a HUD panel. The item wheel is one: a 256x256 texture drawn
+     // at the near depth, with the item's rotating 3D model submitted inside its bounds. The panel
+     // and everything in front of it inside the panel rectangle move as one element; the title
+@@ -759,6 +889,11 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width, fl
+                 if (min_x < panel.min_x - 1.0f || max_x > panel.max_x + 1.0f ||
+                     min_y < panel.min_y - 1.0f || max_y > panel.max_y + 1.0f)
+                     continue;
++                // The health bar is its own element. A rotated wheel panel's rectangle can enclose
++                // the bar's fill, and taking it as the wheel's contents moves the fill while the
++                // frame stays, drawing the bar in two pieces.
++                if (inside_bar(min_x, max_x, min_y, max_y))
++                    continue;
+                 // Only the panel's own nearby contents move with it: the item model sits just
+                 // beside the wheel. A pause-menu overlay or a world effect that happens to
+                 // overlap the panel's rectangle is far in front of it and stays where it is.
+@@ -831,12 +966,8 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width, fl
+         std::vector<Polygon*> quads;
+     };
+     std::vector<Group> groups;
+-    // The health bar is a 256x64 centred quad at the near HUD depth, with its fill one 1/w unit
+-    // in front and its digits two or three. It has to be recognised even when no item-wheel panel
+-    // is drawn: gameplay draws the wheel only on some frames, and the frame sits behind the
+-    // scene's nearest geometry in close shots, so "in front of the world" alone drops it and the
+-    // bar flashes back to full size. The bar's screen shape is stable, so the shape is the second
+-    // signature; the quad's own contents then ride with it.
++    // The bar itself was recognised before the panel pass (it owns its rectangle there); these are
++    // the regions the overlay pass attaches the fill and the digits to.
+     struct Region {
+         float z = 0, min_x = 0, max_x = 0, min_y = 0, max_y = 0;
+     };
+@@ -846,19 +977,6 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width, fl
+     };
+     std::vector<Region> regions;
+     std::vector<Deferred> deferred;
+-    const float hud_band_lo = std::min(world_z * 0.25f, 4.0f);
+-    const float hud_band_hi = std::max(world_z * 4.0f, 16.0f);
+-    auto near_hud_bar = [&](float z, float min_x, float max_x, float min_y, float max_y) {
+-        const float w = max_x - min_x, h = max_y - min_y;
+-        if (!(min_x >= 0.0f && min_y >= 0.0f && max_x <= width && max_y <= height))
+-            return false;
+-        if (w < 128.0f || w > width * 0.9f || h < 16.0f || h > 96.0f)
+-            return false;
+-        const float mid = 0.5f * (min_x + max_x);
+-        if (mid < width * 0.25f || mid > width * 0.75f)
+-            return false;
+-        return z >= hud_band_lo && z <= hud_band_hi;
+-    };
+     auto add_to_group = [&](Polygon& polygon, float lo, float min_x, float max_x, float min_y,
+                             float max_y) {
+         const float z_tolerance = 1e-6f * std::max(1.0f, std::fabs(lo));
+diff --git a/render/src/vk/renderer.cpp b/render/src/vk/renderer.cpp
+index 4c6999f..81e2a2c 100644
+--- a/render/src/vk/renderer.cpp
++++ b/render/src/vk/renderer.cpp
+@@ -481,7 +481,8 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
+     items_.clear();
+     const auto add_list = [&](ListType list, bool blended, bool alpha_test) {
+         for (const Polygon& p : frame.lists[static_cast<unsigned>(list)])
+-            items_.push_back({&p, polygon_sort_depth(frame, p), blended, alpha_test});
++            items_.push_back({&p, polygon_sort_depth(frame, p, geometry.width, geometry.height),
++                              blended, alpha_test});
+     };
+     add_list(ListType::Opaque, false, false);
+     add_list(ListType::PunchThrough, false, true);
+diff --git a/render/tests/test_display_list.cpp b/render/tests/test_display_list.cpp
+index 1f427e5..45f9d3d 100644
+--- a/render/tests/test_display_list.cpp
++++ b/render/tests/test_display_list.cpp
+@@ -1394,3 +1394,147 @@ TEST_CASE("a 50 % HUD scale keeps the item model inside its wheel") {
+     CHECK(frame.vertices[behind_first].x == doctest::Approx(100.0f));
+     CHECK(frame.vertices[behind_first + 2].x == doctest::Approx(140.0f));
+ }
++
++// The item wheel is drawn with its left edge at x -1 on some frames and x +1 on others (its 256x256
++// panel is against the screen edge). A one-pixel difference is rounding, not an element that runs
++// off the picture: the anchor must be the same on both sides of that boundary, or the whole wheel
++// and its item jump about 80 pixels sideways as the player changes the selection. Capture 001 (the
++// white vial, panel at -1..255) and 002 (the sword, panel at 1..257) are the two sides of it.
++TEST_CASE("a wheel panel a pixel over the screen edge keeps its anchor") {
++    Frame left;
++    Frame right;
++    const auto build = [](Frame& frame, float panel_x0) {
++        auto quad = [&](float x0, float y0, float x1, float y1, float z) {
++            Polygon p;
++            p.first = static_cast<u32>(frame.vertices.size());
++            p.count = 4;
++            const float xs[4] = {x0, x1, x0, x1};
++            const float ys[4] = {y0, y0, y1, y1};
++            for (int i = 0; i < 4; ++i) {
++                Vertex v;
++                v.x = xs[i];
++                v.y = ys[i];
++                v.z = z;
++                frame.vertices.push_back(v);
++            }
++            frame.lists[2].push_back(p);
++            return p.first;
++        };
++        // The world puts its near plane at 10, above the wheel's 7.0711.
++        const u32 world = quad(-100, -100, 740, 580, 0.5f);
++        frame.vertices[world + 1].z = 10.0f;
++        quad(panel_x0, 303, panel_x0 + 256, 559, 7.0711f);
++        // The item model inside the wheel, submitted after the panel.
++        Polygon model;
++        model.first = static_cast<u32>(frame.vertices.size());
++        model.count = 3;
++        const float mx[3] = {100, 150, 120}, my[3] = {400, 400, 450};
++        for (int i = 0; i < 3; ++i) {
++            Vertex v;
++            v.x = mx[i];
++            v.y = my[i];
++            v.z = 7.5f;
++            frame.vertices.push_back(v);
++        }
++        frame.lists[2].push_back(model);
++        return model.first;
++    };
++    const u32 left_model = build(left, -1.0f);
++    const u32 right_model = build(right, 1.0f);
++
++    CHECK(compress_screen_overlays(left, 0.75f, 640.0f, 1.0f, 0.5f, 480.0f) == 2);
++    CHECK(compress_screen_overlays(right, 0.75f, 640.0f, 1.0f, 0.5f, 480.0f) == 2);
++    // Both wheels hang off the left edge, so both are anchored there: the visible left edge is
++    // within a pixel of the picture in both frames.
++    CHECK(std::fabs(left.vertices[left_model].x - right.vertices[right_model].x) < 2.0f);
++    CHECK(std::fabs(left.vertices[left_model + 1].x - right.vertices[right_model + 1].x) < 2.0f);
++    // And the item stays inside the wheel instead of being left at the edge on one frame.
++    CHECK(left.vertices[left_model].x < 60.0f);
++    CHECK(right.vertices[right_model].x < 60.0f);
++    // The wheel's own visible left edge is the same in both frames as well: the two frames were
++    // authored 2 pixels apart and that stays 2 pixels, not a jump of 80.
++    CHECK(std::fabs(left.vertices[left_model - 4].x - right.vertices[right_model - 4].x) <= 2.5f);
++}
++
++// The item wheel's 256-pixel panel is at the left of the screen and its rectangle reaches into the
++// health bar's row. On the frame where the wheel spins, its rectangle is wide enough to enclose the
++// bar's fill: the panel pass used to take the fill as the wheel's contents, scale it about the
++// wheel and move it left, and the bar came out in two pieces with a gap between them. Capture 004
++// has the real numbers (the panel's bounds -48..301 and a fill of 192..297). The bar owns its
++// rectangle and the panel pass must leave it alone.
++TEST_CASE("a HUD scale does not let a wheel panel swallow the health bar") {
++    Frame frame;
++    auto quad = [&](float x0, float y0, float x1, float y1, float z) {
++        Polygon p;
++        p.first = static_cast<u32>(frame.vertices.size());
++        p.count = 4;
++        const float xs[4] = {x0, x1, x0, x1};
++        const float ys[4] = {y0, y0, y1, y1};
++        for (int i = 0; i < 4; ++i) {
++            Vertex v;
++            v.x = xs[i];
++            v.y = ys[i];
++            v.z = z;
++            frame.vertices.push_back(v);
++        }
++        frame.lists[2].push_back(p);
++        return p.first;
++    };
++    const u32 world = quad(-100, -100, 740, 580, 0.5f);
++    frame.vertices[world + 1].z = 10.0f;
++    // The spinning wheel panel, whose bounds enclose the bar's fill.
++    const u32 panel = quad(-48.2f, 257.5f, 301.5f, 607.2f, 7.0711f);
++    // The health bar, its fill (short: 1060 of a 4400 maximum) and its digits.
++    const u32 bar = quad(192, 400, 448, 464, 8.0711f);
++    const u32 fill = quad(192, 400, 297, 464, 9.0711f);
++    quad(300, 418, 310, 431, 10.0711f);  // a digit, too far in front to be panel contents
++
++    compress_screen_overlays(frame, 1.0f, 640.0f, 1.0f, 0.5f, 480.0f);
++    // The bar is centred on x = 320: its frame 192..448 scales to 256..384, and the fill has to
++    // start at the same 256 rather than being dragged left with the wheel.
++    CHECK(frame.vertices[bar].x == doctest::Approx(256.0f));
++    CHECK(frame.vertices[bar + 1].x == doctest::Approx(384.0f));
++    CHECK(frame.vertices[fill].x == doctest::Approx(256.0f));
++    CHECK(frame.vertices[fill + 1].x == doctest::Approx(308.5f));
++    // The wheel itself still moves as one element: it runs off the left edge by 48 pixels, so it
++    // keeps its own centre anchor (126.65) and shrinks about it.
++    CHECK(frame.vertices[panel].x == doctest::Approx(39.225f));
++}
++
++// A light shaft clipped at the camera carries corners hundreds of thousands of pixels away whose
++// 1/w is the near-plane clamp. Averaging the corners says the shaft is in front of the window it
++// shines through, so it is blended over the window instead of behind it. Sorting by the part that
++// is on the picture puts it back behind. Capture 003 has the real quad: two corners on the picture
++// at 1/w 0.014/0.027 and two clipped ones at 7.0711.
++TEST_CASE("a light shaft clipped at the camera sorts by its visible depth") {
++    Frame frame;
++    Polygon shaft;
++    shaft.first = 0;
++    shaft.count = 4;
++    const float sx[4] = {375.0f, 1185.0f, 113915.2f, 155302.8f};
++    const float sy[4] = {128.0f, 155.7f, -38599.5f, -31688.3f};
++    const float sz[4] = {0.0141f, 0.0272f, 7.0711f, 7.0711f};
++    for (int i = 0; i < 4; ++i) {
++        Vertex v;
++        v.x = sx[i];
++        v.y = sy[i];
++        v.z = sz[i];
++        frame.vertices.push_back(v);
++    }
++    // The window it comes through, in front of the visible part of the shaft.
++    Polygon window;
++    window.first = 4;
++    window.count = 4;
++    for (int i = 0; i < 4; ++i) {
++        Vertex v;
++        v.x = i == 0 || i == 2 ? 400.0f : 600.0f;
++        v.y = i < 2 ? 100.0f : 220.0f;
++        v.z = 1.2f;
++        frame.vertices.push_back(v);
++    }
++    const float shaft_z = polygon_sort_depth(frame, shaft);
++    const float window_z = polygon_sort_depth(frame, window);
++    CHECK(shaft_z < window_z);
++    // The clipped corners would have said the opposite: their mean is 3.54, in front of the glass.
++    CHECK((sz[0] + sz[1] + sz[2] + sz[3]) / 4.0f > window_z);
++}

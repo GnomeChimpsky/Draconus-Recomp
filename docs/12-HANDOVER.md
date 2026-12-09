@@ -1,6 +1,6 @@
 # Handover — state of the project
 
-Updated 2026-11-17, after the first two levels were played and M3 (first frame) closed. The
+Updated 2026-12-09, after the overlay fixes from the owner's 2026-12-09 play-through. The
 project's records are elsewhere: `docs/ENGINE-CHANGES.md` is the running ledger with every trace and dead end,
 `docs/UPSTREAM-REPORT.md` is the engine-side report, and `docs/07-ROADMAP.md` is the milestone plan
 this is measured against. This file is the pick-up point.
@@ -734,6 +734,34 @@ renders **byte-identically** to the pre-change renderer with the default, and 15
 50 %. The live Asengath frame (guest 15004, 3,056 polygons) moves 272 at 50 %: the item preview stays
 whole in its corner and the bar's frame, fill and digits move as one. Carried by
 `patches/0024-hud-scale.patch` and ledger entry 057.
+
+## Three overlay faults from a captured play-through (2026-12-09)
+
+The owner's five F11 captures (1.2.6, 6x, 16:9, 50% HUD) were each replayed through
+`dream_render_view --aspect 16:9 --hud-scale 0.5` and diffed against the picture they came with.
+Three of the four reports were in the screen-overlay pass and are fixed in patch 0026:
+
+* **The left item view jumped** (captures 001/002): the wheel's 256x256 panel is at x -1 on one
+  frame and x +1 on the next, and `anchor_on` treated a one-pixel overshoot as "runs off the screen"
+  and switched from the left edge to the panel's centre, moving the wheel and its item up to 80
+  pixels. The horizontal slack is now 2% of the width, the vertical 4 pixels (the wheel's real
+  80-pixel bottom overshoot must keep the centre anchor).
+* **The health bar split** (capture 004): the spinning wheel panel's bounds (-48..301) enclosed the
+  bar's short fill (192..297), and the panel pass scaled and moved the fill as the wheel's contents
+  while the frame stayed. The bar's rectangle is now found before the panel pass and excluded from
+  every panel's contents.
+* **Sunlight through the window** (capture 003): the corridor's light shaft has clipped corners at
+  the near-plane 1/w 7.07 hundreds of thousands of pixels off-screen, and the vertex mean (3.54)
+  drew it after the window glass it should be behind. `polygon_sort_depth` now averages the 1/w over
+  the part of the strip that clips to the screen (0.016 for the visible sliver), which leaves a
+  strip wholly on the picture unchanged.
+
+The level-start stretch (capture 000) is still open. Its HUD *is* compressed, and replaying the
+level start with and without the aspect hook moves the world's vertices in *y* (the camera's framing
+reacts to the constant) while *x* is unchanged, so the hook at 0x0C098640 is not a pure horizontal
+projection scale on those frames. The owner reports that only the character and the item wheel's 3D
+model look stretched, which points at the model projection rather than the overlay pass. A capture
+taken while the stretch is on screen, plus whether the HUD stretches with it, would settle it.
 
 ## Things that cost time and should not be repeated
 

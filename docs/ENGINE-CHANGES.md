@@ -3504,6 +3504,67 @@ line and the bar's bottom edge. A 12,000-frame Asengath run keeps the HUD pass o
 gameplay frames (15 polygons with no panel, 115 with the wheel's model), and the default render is
 unchanged.
 
+## Patch 059: the wheel's anchor, the bar a panel swallowed, and a clipped shaft's depth (2026-12-09)
+
+Four F11 captures from a play-through (release 1.2.6, 6x, 16:9, 50% HUD) exposed three faults in the
+screen-overlay pass. The fourth, a level-start stretch, is not in the pass and is covered below.
+
+**The item wheel jumped when it crossed the screen edge.** Capture 001 has the wheel's 256x256 panel
+at x -1..255 and capture 002 at x +1..257. The panel is anchored at its left edge when it is on the
+screen, but `anchor_on` treated *any* overshoot -- including one rounding pixel -- as "runs off the
+screen" and switched to the panel's own centre. Scaling about 127 instead of -1 moved the wheel and
+its item by `(0.5 - 1) * (127 - (-1))` = 64 pixels, and the item by about 80, so the left item view
+appeared to jump left and right as the selection changed. The horizontal slack is now 2% of the
+picture width (12.8 pixels) and the vertical 4 pixels. The vertical stays tight because the wheel
+really does run 80 pixels off the bottom (303..559 on a 480-line screen) and must keep its centre
+anchor there: with a size-based slack it was pulled down by half a panel in capture 002.
+
+**The health bar came apart.** Capture 004 is a close shot from the side. The item wheel is spinning
+and its panel's bounds are -48..301, wide enough to enclose the health bar's fill (192..297 on that
+frame, a short bar). The panel pass collects everything after the panel inside its rectangle within
+-0.5..+2.5 1/w as the panel's contents, so it took the fill, scaled it about the wheel's centre and
+moved it left while the bar's frame stayed put: the bar was drawn in two pieces with a gap between
+the left piece and the number. The bar is now recognised before the panel pass (the patch-058 shape
+test) and its rectangle is excluded from every panel's contents. The fill and digits still ride the
+bar's own group, and the wheel's own contents are untouched.
+
+**Sunlight shone through the window it came from.** Capture 003 has the castle corridor's light
+shaft: additive triangles at 1/w 0.01 whose clipped corners are hundreds of thousands of pixels
+off-screen at the near-plane clamp (7.0711). `polygon_sort_depth` averaged all its vertices, which
+put the shaft at 3.54 -- next to the HUD -- so the translucent pass drew it after the window glass
+(1/w ~1.2) it should be behind, and the warm band appeared over the window and its mullions. The
+sort key is now the area-weighted mean of the 1/w over the part of the strip that clips to the
+640x480 picture: the shaft's visible sliver averages 0.016 and sorts behind the glass. A strip
+wholly on the picture keeps the old value (for a triangle the centroid is the corners' mean), so the
+minotaur's grate and the other pinned sorts are unchanged. `polygon_sort_depth` takes the screen
+size, defaulting to 640x480; the renderer passes its geometry.
+
+**The level-start stretch is not in this pass.** Capture 000 is the first level's opening. Its HUD
+*is* compressed (the compass measures the same 35x39 guest pixels as in captures 001-004), so the
+overlay pass ran and the problem is not a skipped HUD compression. A scripted New Game replayed to
+the same frames with and without the aspect hook shows the world's vertices moving in *y* (the
+camera's framing reacts to the patched constant) while their *x* is unchanged, so the x-scale
+constant at 0x0C098640 is not a pure horizontal projection scale on these frames. The owner reports
+that only the character and the item wheel's 3D model look stretched, which points at the model
+projection rather than this pass. It is recorded here rather than guessed at; a capture taken while
+the stretch is on screen, plus whether the HUD stretches with it, is the next input. A 16:9 window
+photo the owner sent later shows exactly that: the HUD (compass, health bar) at its authored shape
+and the character/world about 4/3 too wide, i.e. the presenter stretched a frame whose world was
+not widened. The missing evidence is the F11 bundle of that same frame, whose guest frame says
+whether the intro projection ignored the hook.
+
+Carried by `patches/0026-hud-anchors-and-clipped-sort.patch`, which touches
+`render/include/dream/render/display_list.h`, `render/src/display_list.cpp`,
+`render/src/vk/renderer.cpp` and `render/tests/test_display_list.cpp`, and applies after 0025.
+
+**Verified.** `dream_render_tests` passes 140 cases / 5,321 assertions (three new cases: the wheel
+panel one pixel either side of the edge moves its item less than 2 pixels; a rotated panel over the
+bar leaves the fill starting at the bar's own 256; and a shaft clipped at the camera sorts behind a
+window at 1/w 1.2 where its vertex mean would say in front). Capture 001 and 002 render with the
+item view at the same left edge (the old renderer moved it 80 pixels between them); capture 004
+renders one bar whose fill starts at the frame's 256; capture 003's warm band no longer covers the
+window. The default (4:3, full HUD) render of every capture is unchanged.
+
 ## Validation against the engine's own tests (2026-11-06)
 
 All five local changes are carried by a build with `-DDREAM_BUILD_TESTS=ON`
