@@ -3551,18 +3551,11 @@ owner's captures 000-004 (fixed build, frames 14597-21358) render with the wheel
 health vial and the ice icon all in the same left-edge position, and the closed-wheel ice icon moves
 from guest x 133 to 45.
 
-**The level-start stretch is the load-in camera ignoring the hook, not the overlay pass.** The owner
-sent a matched pair: an F11 of the abbey level start at 16:9 and another with widescreen off. The two
-guest frames are identical in *both* axes (the sky band differs by 4.4/255 and the tree silhouette
-sits at the same column): on that frame the world is not widened at all, so the presenter's
-horizontal stretch has nothing to undo. That is why only this level start shows it. In normal
-gameplay the hook *is* read, but as a vertical scale: a deterministic frame at guest 9000 patched to
-16:9 differs from the 4:3 frame in y only (1,086 vertices, none in x). The presenter's x stretch then
-turns that into a uniform zoom, which leaves proportions looking normal; the intro camera ignores
-the constant entirely, so its frame is the one that is purely stretched. Sweeping all 25 `0.75f`
-literals in the boot program and the RAM screen-size pairs found no constant that moves the world's
-x, so the real horizontal hook is built by code. Until then, widescreen off is the authored 4:3 and
-looks correct; the wheel and HUD fixes are independent of it.
+**The level-start stretch is a separate, open issue.** It is not in the overlay pass and not in these
+fixes: the load-in camera of the owner's Ryves Abbey save builds a projection that ignores the
+widescreen hook, so the presenter's horizontal stretch is unopposed on those frames, while normal
+gameplay reads the hook (as a vertical scale) and only zooms. The evidence, the reproduction path and
+the next steps are in [21-LEVEL-START-STRETCH.md](21-LEVEL-START-STRETCH.md).
 
 Carried by `patches/0026-hud-anchors-and-clipped-sort.patch`, which touches
 `render/include/dream/render/display_list.h`, `render/src/display_list.cpp`,

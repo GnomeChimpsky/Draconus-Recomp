@@ -759,16 +759,10 @@ Three of the four reports were in the screen-overlay pass and are fixed in patch
   the part of the strip that clips to the screen (0.016 for the visible sliver), which leaves a
   strip wholly on the picture unchanged.
 
-The level-start stretch (capture 000) is the load-in camera ignoring the widescreen hook, not the
-overlay pass. A matched pair of F11s (16:9 and widescreen off) has **identical world geometry in
-both axes** on that frame; only the HUD differs, because the overlay pass compresses it. So the
-presenter's stretch has nothing to undo there. In normal gameplay the hook *is* read, but as a
-vertical scale (guest 9000: 1,086 vertices move in y, none in x), and the presenter's x stretch turns
-that into a uniform zoom, which keeps proportions looking normal. That is why only the level-intro
-camera shows the fault. Patching 0x0C098640 moves the world in y only, and a sweep of every `0.75f`
-literal in the boot program and of the RAM screen-size pairs found no constant that moves x; the real
-horizontal hook is built in code and is still to be found. Until then, widescreen off is the authored
-4:3 and looks correct.
+The level-start stretch (capture 000) is a separate, open issue: the load-in camera of the owner's
+Ryves Abbey save ignores the widescreen hook, so the presenter's horizontal stretch is unopposed on
+those frames, while normal gameplay reads the hook (as a vertical scale) and only zooms. Moved to
+[21-LEVEL-START-STRETCH.md](21-LEVEL-START-STRETCH.md) with the evidence and next steps.
 
 ## Things that cost time and should not be repeated
 
