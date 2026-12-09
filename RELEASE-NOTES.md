@@ -5,6 +5,33 @@ Draconus-Recomp is a native Windows x64 static recompilation of *Draconus: Cult 
 disc and ships no game data. The [README](README.md) is the manual; the
 [quick start](README.md#quick-start) is the shortest way in.
 
+## 1.2.7 — 2026-12-09
+
+HUD fixes from the captured play-through. Windows x64; requirements, saves and settings are
+unchanged, and the launcher updates itself in place as before.
+
+* **The item wheel no longer jumps.** The spinning wheel panel's axis-aligned box grows as it
+  turns, so a one-pixel overshoot — or the 45-degree box — could flip its anchor from the left edge
+  to its own centre and throw the wheel and the selected item about 80 pixels sideways, sometimes
+  leaving the icon displaced after the wheel closed. The anchor now uses the panel's own edge
+  lengths, which do not change with the spin, so every item and every spin frame uses the same left
+  edge.
+* **The health bar stays in one piece.** The spinning wheel panel's bounds could enclose the health
+  bar's short fill, so the panel pass scaled and moved the fill as if it were the wheel's contents
+  while the frame stayed put, splitting the bar. The bar's rectangle is now found before the panel
+  pass and excluded from every panel's contents.
+* **The corridor light shaft sits behind the window.** A shaft whose corners clip far off-screen
+  was depth-sorted by the mean of its vertices, which drew it in front of the glass it belongs
+  behind. The sort now averages 1/w over only the part of the strip that clips to the picture; a
+  strip wholly on screen is unchanged.
+* **F12 no longer writes a screenshot.** A stray press during play dropped a 900 KB
+  `screenshot-000.ppm` beside the game. The hotkey is gone; `--screenshot-at N` still writes one
+  with `--window`, and F11 captures are unchanged.
+* **Known issue:** the load-in stretch at Ryves Abbey — the world stretched horizontally until the
+  camera cuts to the follow cam — is still open. The overlay fixes above do not affect it; it is
+  recorded in [`docs/21-LEVEL-START-STRETCH.md`](docs/21-LEVEL-START-STRETCH.md).
+* Nothing else changed: no gameplay, audio or save changes.
+
 ## 1.2.6 — 2026-12-08
 
 The Asengath crash and a smaller HUD. Windows x64; requirements, saves and settings are unchanged,

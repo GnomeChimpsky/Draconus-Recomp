@@ -4,7 +4,7 @@
 
 <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-**Version 1.2.6** — current release ([release notes](RELEASE-NOTES.md)).
+**Version 1.2.7** — current release ([release notes](RELEASE-NOTES.md)).
 
 The game's own SH-4 code runs natively: it is translated ahead of time into C++, and the Dreamcast hardware, GD-ROM, controllers, video, AICA sound and the memory card, is replaced by native code. The launcher checks your dump against the known boot-executable hash and plays it; the boot program is read from the disc, so the release carries no disc assets.
 
