@@ -1,0 +1,112 @@
+diff --git a/render/src/display_list.cpp b/render/src/display_list.cpp
+index 4b60290..de3c69c 100644
+--- a/render/src/display_list.cpp
++++ b/render/src/display_list.cpp
+@@ -863,8 +863,35 @@ std::size_t compress_screen_overlays(Frame& frame, float factor, float width, fl
+         // The panel's anchor, clamped to the picture. A panel may overshoot an edge: the item
+         // wheel's 256x256 panel runs to y 561 on a 480-line screen, and anchoring a HUD scale to
+         // that off-screen bottom would drag the visible wheel out of the picture.
+-        const float ax = anchor_x(panel.min_x, panel.max_x);
+-        const float ay = anchor_y(panel.min_y, panel.max_y);
++        //
++        // The panel can also *rotate*: the item wheel spins as it opens, and a 256x256 square at
++        // 45 degrees has an axis-aligned bounding box of 362. Judging "runs off the screen" by that
++        // box flipped the wheel's anchor between its left edge and its own centre as the wheel
++        // turned, which threw the whole wheel -- and the selected item -- about 80 pixels right for
++        // some items and not others, and left the icon there after the wheel closed. The anchor is
++        // therefore taken from the quad's own edge lengths, which do not change as it rotates: the
++        // wheel's design square is 128 pixels either side of its centre whatever the spin angle.
++        float half_x = 0.5f * (panel.max_x - panel.min_x);
++        float half_y = 0.5f * (panel.max_y - panel.min_y);
++        {
++            const std::size_t first = panel.quad->first;
++            const std::size_t last =
++                std::min(frame.vertices.size(), first + panel.quad->count);
++            if (last - first >= 4) {
++                const Vertex& a = frame.vertices[first];
++                const Vertex& b = frame.vertices[first + 1];
++                const Vertex& c = frame.vertices[first + 2];
++                const Vertex& d = frame.vertices[first + 3];
++                const float edge_w = 0.5f * (std::hypot(b.x - a.x, b.y - a.y) +
++                                             std::hypot(d.x - c.x, d.y - c.y));
++                const float edge_h = 0.5f * (std::hypot(c.x - a.x, c.y - a.y) +
++                                             std::hypot(d.x - b.x, d.y - b.y));
++                half_x = 0.5f * std::max(edge_w, edge_h);
++                half_y = 0.5f * std::min(edge_w, edge_h);
++            }
++        }
++        const float ax = anchor_x(panel_mid_x - half_x, panel_mid_x + half_x);
++        const float ay = anchor_y(panel_mid_y - half_y, panel_mid_y + half_y);
+         // Collect the panel's contents first: a FOV change can put the whole model behind the
+         // panel's own 1/w, and all of it then has to move forward by the same amount so the
+         // panel is drawn over it. Moving each polygon to a fixed depth would flatten the model.
+diff --git a/render/tests/test_display_list.cpp b/render/tests/test_display_list.cpp
+index 45f9d3d..9ddbc1b 100644
+--- a/render/tests/test_display_list.cpp
++++ b/render/tests/test_display_list.cpp
+@@ -1501,6 +1501,65 @@ TEST_CASE("a HUD scale does not let a wheel panel swallow the health bar") {
+     CHECK(frame.vertices[panel].x == doctest::Approx(39.225f));
+ }
+ 
++// The item wheel spins as it opens, so its 256x256 panel is a rotated square on most frames: a
++// 45-degree turn gives an axis-aligned bounding box of 362, and that box reaches far past the left
++// edge even though the wheel's design square is flush with it. Judging the anchor from the box
++// flipped the wheel between its left edge and its centre as the spin angle changed, so the item
++// jumped about 80 pixels right for some items (health, ice) and stayed there after the wheel closed.
++// The anchor has to come from the quad's own edge lengths, which do not change as it turns.
++TEST_CASE("a rotating wheel panel keeps its anchor") {
++    Frame frame;
++    auto quad = [&](float x0, float y0, float x1, float y1, float z) {
++        Polygon p;
++        p.first = static_cast<u32>(frame.vertices.size());
++        p.count = 4;
++        const float xs[4] = {x0, x1, x0, x1};
++        const float ys[4] = {y0, y0, y1, y1};
++        for (int i = 0; i < 4; ++i) {
++            Vertex v;
++            v.x = xs[i];
++            v.y = ys[i];
++            v.z = z;
++            frame.vertices.push_back(v);
++        }
++        frame.lists[2].push_back(p);
++        return p.first;
++    };
++    const u32 world = quad(-100, -100, 740, 580, 0.5f);
++    frame.vertices[world + 1].z = 10.0f;
++    // A diamond: the 256x256 square turned 45 degrees about (128, 431). Its corners are the four
++    // points 181 pixels from the centre along the axes, and its axis-aligned box is -53..309.
++    Polygon panel;
++    panel.first = static_cast<u32>(frame.vertices.size());
++    panel.count = 4;
++    const float px[4] = {128.0f, 309.0f, -53.0f, 128.0f};
++    const float py[4] = {250.0f, 431.0f, 431.0f, 612.0f};
++    for (int i = 0; i < 4; ++i) {
++        Vertex v;
++        v.x = px[i];
++        v.y = py[i];
++        v.z = 7.0711f;
++        frame.vertices.push_back(v);
++    }
++    frame.lists[2].push_back(panel);
++    const u32 panel_first = panel.first;
++    // The item at the panel's centre (120..136).
++    const u32 item = quad(120, 423, 136, 439, 8.0f);
++
++    CHECK(compress_screen_overlays(frame, 0.75f, 640.0f, 1.0f, 0.5f, 480.0f) == 2);
++    // The design square is centred on 128 and is 128 either side, so its left edge is 0: the wheel
++    // is pinned to the picture's left edge, not to the rotated box's -53 and not to its centre. The
++    // item is scaled about the panel's centre (128 -> 124..132) and then moved with it by
++    // (0.375 - 1) * (128 - 0) = -80, landing at 44..52, exactly where the axis-aligned wheel puts it.
++    CHECK(0.5f * (frame.vertices[item].x + frame.vertices[item + 1].x) ==
++          doctest::Approx(48.0f).epsilon(0.02));
++    CHECK(frame.vertices[item + 1].x - frame.vertices[item].x == doctest::Approx(8.0f));
++    // The panel's own corners are scaled about the same anchor: the diamond's left corner
++    // (-53) comes in to -19.875 and its right corner (309) to 115.875.
++    CHECK(frame.vertices[panel_first + 2].x == doctest::Approx(-19.875f).epsilon(0.02));
++    CHECK(frame.vertices[panel_first + 1].x == doctest::Approx(115.875f).epsilon(0.02));
++}
++
+ // A light shaft clipped at the camera carries corners hundreds of thousands of pixels away whose
+ // 1/w is the near-plane clamp. Averaging the corners says the shaft is in front of the window it
+ // shines through, so it is blended over the window instead of behind it. Sorting by the part that

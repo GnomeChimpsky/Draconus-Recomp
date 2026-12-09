@@ -3539,31 +3539,44 @@ wholly on the picture keeps the old value (for a triangle the centroid is the co
 minotaur's grate and the other pinned sorts are unchanged. `polygon_sort_depth` takes the screen
 size, defaulting to 640x480; the renderer passes its geometry.
 
-**The level-start stretch is not in this pass.** Capture 000 is the first level's opening. Its HUD
-*is* compressed (the compass measures the same 35x39 guest pixels as in captures 001-004), so the
-overlay pass ran and the problem is not a skipped HUD compression. A scripted New Game replayed to
-the same frames with and without the aspect hook shows the world's vertices moving in *y* (the
-camera's framing reacts to the patched constant) while their *x* is unchanged, so the x-scale
-constant at 0x0C098640 is not a pure horizontal projection scale on these frames. The owner reports
-that only the character and the item wheel's 3D model look stretched, which points at the model
-projection rather than this pass. It is recorded here rather than guessed at; a capture taken while
-the stretch is on screen, plus whether the HUD stretches with it, is the next input. A 16:9 window
-photo the owner sent later shows exactly that: the HUD (compass, health bar) at its authored shape
-and the character/world about 4/3 too wide, i.e. the presenter stretched a frame whose world was
-not widened. The missing evidence is the F11 bundle of that same frame, whose guest frame says
-whether the intro projection ignored the hook.
+**The item wheel jumped for some items but not others.** The first fix above (edge slack) handled the
+panel drawn at x -1 or +1, but the wheel *spins* as it opens, and a rotated 256x256 square has a much
+larger axis-aligned box: at 45 degrees it runs x -53..309, past the edge by 53 and no longer inside
+the slack. So the anchor still flipped between the left edge (fireball selected) and the panel's
+centre (health, ice), moving the item about 80 pixels right, and it stayed there after the wheel
+closed because the invisible panel is still submitted at its spun angle. The anchor is now taken
+from the quad's own edge lengths -- the design square is 128 pixels either side of its centre
+whatever the spin angle -- so every item and every spin frame anchors to the same left edge. The
+owner's captures 000-004 (fixed build, frames 14597-21358) render with the wheel, the fireball, the
+health vial and the ice icon all in the same left-edge position, and the closed-wheel ice icon moves
+from guest x 133 to 45.
+
+**The level-start stretch is the load-in camera ignoring the hook, not the overlay pass.** The owner
+sent a matched pair: an F11 of the abbey level start at 16:9 and another with widescreen off. The two
+guest frames are identical in *both* axes (the sky band differs by 4.4/255 and the tree silhouette
+sits at the same column): on that frame the world is not widened at all, so the presenter's
+horizontal stretch has nothing to undo. That is why only this level start shows it. In normal
+gameplay the hook *is* read, but as a vertical scale: a deterministic frame at guest 9000 patched to
+16:9 differs from the 4:3 frame in y only (1,086 vertices, none in x). The presenter's x stretch then
+turns that into a uniform zoom, which leaves proportions looking normal; the intro camera ignores
+the constant entirely, so its frame is the one that is purely stretched. Sweeping all 25 `0.75f`
+literals in the boot program and the RAM screen-size pairs found no constant that moves the world's
+x, so the real horizontal hook is built by code. Until then, widescreen off is the authored 4:3 and
+looks correct; the wheel and HUD fixes are independent of it.
 
 Carried by `patches/0026-hud-anchors-and-clipped-sort.patch`, which touches
 `render/include/dream/render/display_list.h`, `render/src/display_list.cpp`,
-`render/src/vk/renderer.cpp` and `render/tests/test_display_list.cpp`, and applies after 0025.
+`render/src/vk/renderer.cpp` and `render/tests/test_display_list.cpp`, and applies after 0025, and
+by `patches/0028-rotating-wheel-anchor.patch` for the spinning-panel anchor, which touches
+`render/src/display_list.cpp` and `render/tests/test_display_list.cpp` and applies after 0027.
 
-**Verified.** `dream_render_tests` passes 140 cases / 5,321 assertions (three new cases: the wheel
-panel one pixel either side of the edge moves its item less than 2 pixels; a rotated panel over the
-bar leaves the fill starting at the bar's own 256; and a shaft clipped at the camera sorts behind a
-window at 1/w 1.2 where its vertex mean would say in front). Capture 001 and 002 render with the
-item view at the same left edge (the old renderer moved it 80 pixels between them); capture 004
-renders one bar whose fill starts at the frame's 256; capture 003's warm band no longer covers the
-window. The default (4:3, full HUD) render of every capture is unchanged.
+**Verified.** `dream_render_tests` passes 141 cases / 5,326 assertions (the new cases are the wheel
+one pixel either side of the edge, a rotated wheel panel, a rotated panel over the bar, and a shaft
+clipped at the camera). Capture 001/002 render with the item view at the same left edge; the owner's
+five new captures (frames 14,597-21,358) render the wheel, fireball, health vial and ice icon all in
+the same left-edge position, with the closed-wheel ice icon moving from guest x 133 to 45; capture
+004 renders one bar; capture 003's warm band no longer covers the window. The default (4:3, full HUD)
+render of every capture is unchanged.
 
 ## The F12 screenshot key is gone (2026-12-09)
 

@@ -739,13 +739,16 @@ whole in its corner and the bar's frame, fill and digits move as one. Carried by
 
 The owner's five F11 captures (1.2.6, 6x, 16:9, 50% HUD) were each replayed through
 `dream_render_view --aspect 16:9 --hud-scale 0.5` and diffed against the picture they came with.
-Three of the four reports were in the screen-overlay pass and are fixed in patch 0026:
+Three of the four reports were in the screen-overlay pass and are fixed in patches 0026 and 0028:
 
-* **The left item view jumped** (captures 001/002): the wheel's 256x256 panel is at x -1 on one
-  frame and x +1 on the next, and `anchor_on` treated a one-pixel overshoot as "runs off the screen"
-  and switched from the left edge to the panel's centre, moving the wheel and its item up to 80
-  pixels. The horizontal slack is now 2% of the width, the vertical 4 pixels (the wheel's real
-  80-pixel bottom overshoot must keep the centre anchor).
+* **The left item view jumped** (captures 001/002, and again for health/ice later): the wheel's
+  256x256 panel is at x -1 on one frame and x +1 on the next, and `anchor_on` treated a one-pixel
+  overshoot as "runs off the screen" and switched from the left edge to the panel's centre, moving
+  the wheel and its item up to 80 pixels. The horizontal slack is now 2% of the width, the vertical
+  4 pixels (the wheel's real 80-pixel bottom overshoot must keep the centre anchor). Then the owner
+  found it still jumped for health and ice but not the fireball: the wheel *spins* as it opens, and
+  a 45-degree panel has a -53..309 box, past the slack. The anchor now comes from the quad's own
+  edge lengths (128 either side of the centre at any angle).
 * **The health bar split** (capture 004): the spinning wheel panel's bounds (-48..301) enclosed the
   bar's short fill (192..297), and the panel pass scaled and moved the fill as the wheel's contents
   while the frame stayed. The bar's rectangle is now found before the panel pass and excluded from
@@ -756,12 +759,16 @@ Three of the four reports were in the screen-overlay pass and are fixed in patch
   the part of the strip that clips to the screen (0.016 for the visible sliver), which leaves a
   strip wholly on the picture unchanged.
 
-The level-start stretch (capture 000) is still open. Its HUD *is* compressed, and replaying the
-level start with and without the aspect hook moves the world's vertices in *y* (the camera's framing
-reacts to the constant) while *x* is unchanged, so the hook at 0x0C098640 is not a pure horizontal
-projection scale on those frames. The owner reports that only the character and the item wheel's 3D
-model look stretched, which points at the model projection rather than the overlay pass. A capture
-taken while the stretch is on screen, plus whether the HUD stretches with it, would settle it.
+The level-start stretch (capture 000) is the load-in camera ignoring the widescreen hook, not the
+overlay pass. A matched pair of F11s (16:9 and widescreen off) has **identical world geometry in
+both axes** on that frame; only the HUD differs, because the overlay pass compresses it. So the
+presenter's stretch has nothing to undo there. In normal gameplay the hook *is* read, but as a
+vertical scale (guest 9000: 1,086 vertices move in y, none in x), and the presenter's x stretch turns
+that into a uniform zoom, which keeps proportions looking normal. That is why only the level-intro
+camera shows the fault. Patching 0x0C098640 moves the world in y only, and a sweep of every `0.75f`
+literal in the boot program and of the RAM screen-size pairs found no constant that moves x; the real
+horizontal hook is built in code and is still to be found. Until then, widescreen off is the authored
+4:3 and looks correct.
 
 ## Things that cost time and should not be repeated
 
