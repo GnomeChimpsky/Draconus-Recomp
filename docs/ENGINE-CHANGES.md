@@ -3565,6 +3565,31 @@ item view at the same left edge (the old renderer moved it 80 pixels between the
 renders one bar whose fill starts at the frame's 256; capture 003's warm band no longer covers the
 window. The default (4:3, full HUD) render of every capture is unchanged.
 
+## The F12 screenshot key is gone (2026-12-09)
+
+Ledger entry 060. In a windowed run `F12` wrote `screenshot-000.ppm` into the working directory, so
+a stray press mid-race left a file beside the game. The owner asked for the key to go.
+`Control::Screenshot` goes with it — the enum entry, its row in `kScancodes` and in `kNavButtons`,
+and the `pressed()` branch in `boot_main` — so nothing can reach `screenshot()` from the keyboard
+any more. Earlier entries still name F12 where they record the engine as it was when they were
+written; this is the one that removes it.
+
+**The function stays.** `--screenshot-at N` calls `screenshot()` at the Nth presented frame, and
+`tools/parity-check.ps1` compares the interpreter's and the translated path's `screenshot-000.ppm`
+byte for byte; removing the function would take that gate with it. Only the hotkey is gone, and the
+help text says which flag replaced it (`--screenshot-at` is now marked "needs --window" rather than
+"F12 by hand").
+
+Carried by `patches/0027-no-f12-screenshot-hotkey.patch`, which touches
+`render/include/dream/render/vk/window.h`, `render/src/vk/window.cpp` and
+`runtime/boot/boot_main.cpp`, and applies after 0026.
+
+**Verified.** `0001`-`0027` apply cleanly, in order, to a freshly fetched pinned engine
+(`51ca2766`), and the result matches this tree across `audio/`, `cmake/`, `render/`, `runtime/` and
+`translator/` apart from the unpatched `DREAM_TRACE_TA_PC` work. `draconus_boot --help` no longer
+names F12, and a 380-frame windowed run with `--screenshot-at 220` still wrote
+`screenshot-000.ppm` (921,615 bytes, `P6` 640x480) at presented frame 220.
+
 ## Validation against the engine's own tests (2026-11-06)
 
 All five local changes are carried by a build with `-DDREAM_BUILD_TESTS=ON`

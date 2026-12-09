@@ -178,7 +178,7 @@
       "id": "gamma",
       "label": "Brightness / gamma",
       "group": "Game",
-      "help": "Gamma on the finished picture: 100% is the game's own; above it lifts dark and mid tones, below it deepens them. F11 and F12 captures keep the game's unmodified frame.",
+      "help": "Gamma on the finished picture: 100% is the game's own; above it lifts dark and mid tones, below it deepens them. F11 captures keep the game's unmodified frame.",
       "slider": { "key": "gamma", "min": 50, "max": 200, "step": 5, "format": "%d" },
       "defaults": { "gamma": "100" }
     },

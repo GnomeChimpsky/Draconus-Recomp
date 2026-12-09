@@ -1,0 +1,118 @@
+diff --git a/render/include/dream/render/vk/window.h b/render/include/dream/render/vk/window.h
+index 183739f..1f46f0a 100644
+--- a/render/include/dream/render/vk/window.h
++++ b/render/include/dream/render/vk/window.h
+@@ -30,7 +30,7 @@ enum class DisplayMode { Windowed, Borderless, Exclusive };
+ //
+ //   arrow keys   d-pad          Z X A S   the A, B, X and Y buttons
+ //   return       start          Q W       the left and right analogue triggers
+-//   F12          screenshot     F11       capture everything about this frame
++//   F11          capture everything about this frame
+ //   F9           a half-size HUD, to see what it covers
+ //   F1           the binding screen
+ //   escape       quit, or back while the binding screen is up
+@@ -49,7 +49,6 @@ enum class Control : unsigned {
+     Start,
+     LeftTrigger,
+     RightTrigger,
+-    Screenshot,
+     Capture,
+     ToggleFps,
+     ToggleHud,
+@@ -114,7 +113,7 @@ public:
+ 
+     // --- the guest pad, through the player's bindings ------------------------------------------
+     //
+-    // Control above is the launcher's own fixed keys (screenshot, capture, the menu). PadControl is
++    // Control above is the launcher's own fixed keys (the capture, the menu). PadControl is
+     // what the player binds, and the two are separate so that rebinding the game's buttons can
+     // never take the menu key away and leave no way back.
+ 
+diff --git a/render/src/vk/window.cpp b/render/src/vk/window.cpp
+index 44618b8..22a057e 100644
+--- a/render/src/vk/window.cpp
++++ b/render/src/vk/window.cpp
+@@ -20,23 +20,22 @@ constexpr std::uint32_t kFramesInFlight = 2;
+ constexpr SDL_Scancode kScancodes[static_cast<unsigned>(Control::Count)] = {
+     SDL_SCANCODE_UP,     SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,
+     SDL_SCANCODE_Z,      SDL_SCANCODE_X,    SDL_SCANCODE_A,    SDL_SCANCODE_S,
+-    SDL_SCANCODE_RETURN, SDL_SCANCODE_Q,    SDL_SCANCODE_W,    SDL_SCANCODE_F12,
+-    SDL_SCANCODE_F11,    SDL_SCANCODE_F10,  SDL_SCANCODE_F9,   SDL_SCANCODE_F1,
+-    SDL_SCANCODE_ESCAPE,
++    SDL_SCANCODE_RETURN, SDL_SCANCODE_Q,    SDL_SCANCODE_W,    SDL_SCANCODE_F11,
++    SDL_SCANCODE_F10,    SDL_SCANCODE_F9,   SDL_SCANCODE_F1,   SDL_SCANCODE_ESCAPE,
+ };
+ 
+ // The same controls on a pad, so somebody rebinding a pad does not have to reach for the keyboard
+ // to do it. Fixed like the keys above and for the same reason: these are the way out of a layout
+ // that no longer works. Back (select) opens the screen, south confirms, east goes back -- SDL's
+ // positional names, so the physical button is the same whatever the face labels say. INVALID means
+-// the control is keyboard-only: a screenshot is not something to hit by accident mid-race.
++// the control is keyboard-only: the frame capture is not something to hit by accident mid-race.
+ constexpr SDL_GamepadButton kNavButtons[static_cast<unsigned>(Control::Count)] = {
+     SDL_GAMEPAD_BUTTON_DPAD_UP,    SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT,
+     SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_SOUTH,     SDL_GAMEPAD_BUTTON_EAST,
+     SDL_GAMEPAD_BUTTON_INVALID,    SDL_GAMEPAD_BUTTON_INVALID,   SDL_GAMEPAD_BUTTON_START,
+     SDL_GAMEPAD_BUTTON_INVALID,    SDL_GAMEPAD_BUTTON_INVALID,   SDL_GAMEPAD_BUTTON_INVALID,
+-    SDL_GAMEPAD_BUTTON_INVALID,    SDL_GAMEPAD_BUTTON_INVALID,   SDL_GAMEPAD_BUTTON_INVALID,
+-    SDL_GAMEPAD_BUTTON_BACK,       SDL_GAMEPAD_BUTTON_EAST,
++    SDL_GAMEPAD_BUTTON_INVALID,    SDL_GAMEPAD_BUTTON_INVALID,   SDL_GAMEPAD_BUTTON_BACK,
++    SDL_GAMEPAD_BUTTON_EAST,
+ };
+ 
+ // SDL knows the commercial pads by GUID. A generic one -- a DirectInput stick, an 8BitDo in DInput
+diff --git a/runtime/boot/boot_main.cpp b/runtime/boot/boot_main.cpp
+index 56d7445..055a1f5 100644
+--- a/runtime/boot/boot_main.cpp
++++ b/runtime/boot/boot_main.cpp
+@@ -1272,9 +1272,9 @@ struct Live {
+             }
+         }
+         // Composited into the frame as it is handed to the GPU, so it costs no extra copy of the
+-        // picture. Deliberately not into the buffers screenshot() and capture() read: F12 and F11
+-        // are meant to produce the game's own pixels, which is what makes one comparable with
+-        // another and usable as a reference image.
++        // picture. Deliberately not into the buffers screenshot() and capture() read: a screenshot
++        // and a capture are meant to produce the game's own pixels, which is what makes one
++        // comparable with another and usable as a reference image.
+         {
+             PhaseTimer t(upload_ns);
+             if (from_image && presenter.use_image(image_source->view(), image_source->width(),
+@@ -1403,8 +1403,6 @@ struct Live {
+         // value up; nothing about the guest changes either way.
+         if (window.pressed(dream::render::vk::Control::ToggleHud))
+             hud_scale = hud_scale != 1.0f ? 1.0f : hud_small;
+-        if (window.pressed(dream::render::vk::Control::Screenshot))
+-            screenshot();
+         if (window.pressed(dream::render::vk::Control::Capture))
+             capture();
+         if (screenshot_at && presented == screenshot_at)
+@@ -1910,8 +1908,8 @@ struct Live {
+     bool modern_controls = false;
+     // Escape closes the screen and also quits: quit stays disarmed until the key comes back up.
+     bool rearm_escape = false;
+-    // --screenshot-at N / --capture-at N: the same thing F12 and F11 do, at the Nth presented
+-    // frame, for a run with nobody at the keyboard. These were environment variables, which is
++    // --screenshot-at N / --capture-at N: a screenshot and a capture at the Nth presented frame,
++    // for a run with nobody at the keyboard. These were environment variables, which is
+     // fine for a one-off and wrong for something the documentation tells people to use.
+     std::uint64_t screenshot_at = 0, capture_at = 0;
+     std::chrono::steady_clock::time_point fps_mark{};
+@@ -2579,7 +2577,7 @@ void usage(const char* argv0, std::FILE* out) {
+         "\n"
+         "In the window: arrow keys are the d-pad, Z X A S are A B X Y, return is start, Q and W\n"
+         "are the triggers, F9 toggles a half-size HUD, F10 toggles the frame-rate counter, F11\n"
+-        "captures the frame, F12 writes a screenshot, escape quits.\n"
++        "captures the frame, escape quits.\n"
+         "\n"
+         "How long to run:\n"
+         "  --max-frames N         stop after N guest frames. Without it, and without\n"
+@@ -2612,7 +2610,7 @@ void usage(const char* argv0, std::FILE* out) {
+         "  --dump-vram FILE       video memory and the PVR registers from the same instant\n"
+         "  --dump-aram FILE       the 2 MB of sound RAM at the stop\n"
+         "  --dump FILE            a memory range at the stop\n"
+-        "  --screenshot-at N      write a screenshot at the Nth presented frame (F12 by hand)\n"
++        "  --screenshot-at N      write a screenshot at the Nth presented frame (needs --window)\n"
+         "  --capture-at N         write a full frame capture at the Nth (F11 by hand)\n"
+         "  --wav FILE             record the audio as 16-bit stereo 44.1 kHz\n"
+         "  --sample N             sample the CPU every N cycles (--sample-file FILE)\n"

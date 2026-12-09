@@ -69,7 +69,7 @@ param(
     [switch]$HapticsSpeaker,
     [ValidateRange(10, 100)][int]$HapticsStrength = 100,
     # -Gamma 1.25: display gamma for the finished picture. 1.0 is the title's own output; above it
-    # lifts dark and mid tones, below it deepens them. It is presentation only: F11/F12 keep the
+    # lifts dark and mid tones, below it deepens them. It is presentation only: F11 keeps the
     # guest's own framebuffer.
     [ValidateRange(0.5, 2.0)][double]$Gamma = 1.0,
     # -SmallHud: draw the in-game HUD at half size. Each element shrinks about its own screen edge

@@ -1372,8 +1372,8 @@ TABS = [
         {"kind": "slider", "key": "gamma", "label": "Brightness / gamma", "min": 50, "max": 200,
          "suffix": "%",
          "help": "Gamma curve on the finished picture: 100% is the original; above it lifts dark "
-                 "and mid tones, below it deepens them. This is a display setting, so F11 and F12 "
-                 "still capture the game's own framebuffer rather than the adjusted screen."},
+                 "and mid tones, below it deepens them. This is a display setting, so F11 "
+                 "still captures the game's own framebuffer rather than the adjusted screen."},
         {"kind": "radio", "key": "path", "label": "Engine path",
          "values": [("Translated - fast", "translated"),
                     ("Interpreter - reference, slow", "interpreter")],

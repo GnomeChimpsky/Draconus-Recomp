@@ -60,7 +60,7 @@ so the game's own Save and Load screens work with no setup. Non-ASCII account na
 names are supported.
 
 The keyboard works out of the box: arrows are the d-pad, `Z` `X` `A` `S` are A/B/X/Y, `Enter` is
-Start, `Q`/`W` are the triggers, `F1` rebinds, `F10` shows the frame counter, `F12` screenshots and
+Start, `Q`/`W` are the triggers, `F1` rebinds, `F10` shows the frame counter and
 `Escape` quits. [Play it](#play-it) has the display, save, controller and modern-controls options.
 
 To start the game without the launcher, from the release folder:
@@ -212,7 +212,7 @@ matches — same renders, same controller traffic, byte-identical screenshots. S
 `docs/12-HANDOVER.md` for the remaining work.
 
 Controls: arrows = d-pad, `Z` `X` `A` `S` = A, B, X, Y, Enter = Start, `Q`/`W` = triggers,
-`F1` rebinds, `F9` half-size HUD, `F10` frame counter, `F12` screenshot, Escape quits.
+`F1` rebinds, `F9` half-size HUD, `F10` frame counter, Escape quits.
 `-ModernControls` (or the launcher's **Controls > Modern**) gives the pad a twin-stick layout: left
 stick strafes and still moves forward/back, right stick turns, the left trigger blocks and the right
 trigger attacks.
@@ -246,7 +246,7 @@ changing the HUD, and composes with widescreen because the aspect and the FOV ar
 projection inputs. The item wheel's model is scaled back about the wheel so the item stays inside
 its ring at any FOV. `-Gamma 1.25` sets the finished picture's display gamma (1.0 is the title's own;
 above 1.0 lifts the dark and mid tones, below 1.0 deepens them); it is applied at presentation, so
-F11 and F12 keep the guest's unmodified framebuffer. `-SmallHud` draws every in-game HUD element at
+`F11` keeps the guest's unmodified framebuffer. `-SmallHud` draws every in-game HUD element at
 half size, and the launcher's **Smaller HUD (50%)** checkbox sets the same thing; `F9` toggles it in
 the game. Nothing moves to a new place: each element shrinks about its own screen edge or centre, so
 the compass stays in its corner, the health bar stays on the centre line, and the item wheel's
@@ -355,7 +355,7 @@ python tools\launcher.py --selftest
   translated or interpreter engine path, **Crash log** (off by default; see below) and the game
   disc. The gamma is a
   display curve on the finished picture: above 100% lifts dark and mid tones, below 100% deepens
-  them. It is applied when the picture is presented, so F11 and F12 still capture the game's own
+  them. It is applied when the picture is presented, so F11 still captures the game's own
   framebuffer; `--screenshot-presented` shows the adjusted screen when comparing.
 * **Bottom bar** -- **Open saves folder** and **Open settings folder** open the per-user card's
   folder (`%APPDATA%\dream-recomp\saves\draconus`) and the per-user root

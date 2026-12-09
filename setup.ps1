@@ -111,7 +111,10 @@ function Test-EnginePatchMarkers {
         [bool](Select-String -LiteralPath (Join-Path $engine "render\include\dream\render\texture.h") `
                     -SimpleMatch 'texture_digest' -Quiet),
         [bool](Select-String -LiteralPath (Join-Path $engine "render\src\display_list.cpp") `
-                    -SimpleMatch 'inside_bar' -Quiet)
+                    -SimpleMatch 'inside_bar' -Quiet),
+        # 0027 removes the F12 screenshot key, so its absence is the probe.
+        [bool](-not (Select-String -LiteralPath (Join-Path $engine "render\src\vk\window.cpp") `
+                    -SimpleMatch 'SDL_SCANCODE_F12' -Quiet))
     )
     return -not ($late -contains $false)
 }
