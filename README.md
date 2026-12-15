@@ -33,7 +33,6 @@ The whole game has been played end to end with only minor issues.
 
 ## Known limitations
 
-* Only the first three levels have been thoroughly playtested. Later levels, the credits and any coverage gap they expose are unverified.
 * Windows x64 only. There is no Linux build yet.
 * Keyboard controls are basic, a controller is recommended. 
 * The executables are unsigned, so Windows SmartScreen or an antivirus may warn.
