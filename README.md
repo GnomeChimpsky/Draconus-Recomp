@@ -13,15 +13,15 @@ The whole game has been played end to end with only minor issues.
 ## Install
 
 * Unzip the release folder anywhere. There is no installer and no admin rights are needed.
-* Run DraconusLauncher.exe, press Browse... and pick your dump — it is verified as soon as it is selected, then press Play.
-* Settings live in %APPDATA%\dream-recomp\launcher.json; the virtual memory card is %APPDATA%\dream-recomp\saves\draconus\vmu_a1.bin. The launcher's bottom bar opens both folders.
-* Upgrading: replace the folder and keep your per-user data. Old bindings are migrated into %APPDATA%\dream-recomp, so settings and controls survive the move.
+* Run DraconusLauncher.exe, press Browse... and pick your dump (USA release,.gdi or.chd)— it is verified as soon as it is selected, then press Play.
+* Settings live in %APPDATA%\dream-recomp\launcher.json; the virtual memory card is at %APPDATA%\dream-recomp\saves\draconus\vmu_a1.bin. The launcher's bottom bar opens both folders.
+* Upgrading: unzip new release into the game folder. Old bindings are migrated into %APPDATA%\dream-recomp, so settings and controls are unaffected by updating.
 
 ## Highlights
 
-* A launcher that needs no Python or compiler. Run DraconusLauncher.exe, pick a .gdi or .chd, verify it, pick your settings, then press Play.
+* A custom launcher with disc verification and settings. Run DraconusLauncher.exe, pick a .gdi or .chd, verify it, pick your settings, then press Play.
 * Optional enhancements. Hor+ widescreen and ultrawide (16:9, 21:9, custom) with the HUD, menus and loading screens adapting properly. 1x–6x internal resolution (6x is 4K at 16:9), windowed, borderless and exclusive fullscreen, display-derived present rates, with optional frame interpolation and modern twin-stick control layout.
-* Controllers and rumble. A pad is mapped on first plug-in, with an XInput fallback when SDL cannot open it. A jump pack is always attached and drives the pad's own rumble motors; enable Options → JUMPPACK → PACK ON in the game to feel it.
+* Controllers and rumble. A pad is mapped on first plug-in, with an XInput fallback when SDL cannot open it. A virtual jump pack (rumble) is always attached and drives the pad's own rumble motors; enable Options → JUMPPACK → PACK ON in the game to feel it.
 * Saves that travel. A windowed run attaches a standard 128 KB VMU card per user, created and formatted on first run, and the game's own Save and Load screens use it. The card opens in Flycast and a Flycast card can be used.
 
 ## Requirements
@@ -29,12 +29,13 @@ The whole game has been played end to end with only minor issues.
 * Windows x64. The only target, there is no Linux build yet.
 * A Vulkan-capable GPU driver.
 * Your own dump. Draconus: Cult of the Wyrm, USA V1.000 (F888 / T-402), .gdi with its tracks or .chd.
-* A keyboard or gamepad.
+* A keyboard or gamepad (recommended) 
 
 ## Known limitations
 
 * Only the first three levels have been thoroughly playtested. Later levels, the credits and any coverage gap they expose are unverified.
 * Windows x64 only. There is no Linux build yet.
+* Keyboard controls are basic, a controller is recommended. 
 * The executables are unsigned, so Windows SmartScreen or an antivirus may warn.
 * No game data is included. Disc images, extracted files, saves, screenshots and the generated C++ are not distributed; only the compiled program is.
 
